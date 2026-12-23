@@ -49,6 +49,31 @@ class Wire(unittest.TestCase):
                         decode(raw)
 
 class Interop(unittest.IsolatedAsyncioTestCase):
+    async def test_message_iterators(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            python_peer=await Mesh(Path(tmp)/"python").start()
+            node_peer=await Node().start(Path(tmp)/"node")
+            try:
+                invitation=node_peer.info["invite"]
+                python_peer.pair(invitation,verified_fingerprint=invitation["cert_sha256"],grants=["message.receive"])
+                self.assertEqual(await node_peer.cmd(op="pair",invite=python_peer.export_invitation(),grants=["message.receive"]),python_peer.id)
+                self.assertEqual((await python_peer.send(node_peer.id,{"from":"python"},endpoint=("127.0.0.1",node_peer.port)))["status"],"accepted")
+                self.assertEqual(await node_peer.cmd(op="nextMessage"),{"peer":python_peer.id,"value":{"from":"python"}})
+                self.assertEqual(await node_peer.cmd(op="send",peer=python_peer.id,value={"from":"node"},
+                    endpoint={"host":"127.0.0.1","port":python_peer.port}),{"status":"accepted"})
+                iterator=python_peer.messages()
+                self.assertEqual(await asyncio.wait_for(anext(iterator),3),(node_peer.id,{"from":"node"}))
+                await iterator.aclose()
+                waiting=python_peer.messages()
+                pending=asyncio.create_task(anext(waiting))
+                await asyncio.sleep(0)
+                await python_peer.close()
+                with self.assertRaises(StopAsyncIteration):
+                    await asyncio.wait_for(pending,3)
+                await waiting.aclose()
+            finally:
+                await asyncio.gather(python_peer.close(),node_peer.close())
+
     async def test_matrix(self):
         with tempfile.TemporaryDirectory() as tmp:
             a=await Mesh(Path(tmp)/"a").start()

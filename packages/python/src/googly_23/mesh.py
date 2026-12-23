@@ -116,6 +116,8 @@ class Mesh:
         self.lan = lan
         self.server = None
         self.inbox = asyncio.Queue(maxsize=128)
+        self._closed = asyncio.Event()
+        self._closed.set()
         self.handler = None
         self.capabilities_registry = {}
         self.rpc_handlers = {}
@@ -188,6 +190,7 @@ class Mesh:
             self.server = await asyncio.start_server(self._accept, self.host, self.port,
                 ssl=self.server_context, ssl_handshake_timeout=5, limit=MAX+4, start_serving=True)
             self.port = self.server.sockets[0].getsockname()[1]
+            self._closed.clear()
             if self.lan:
                 try:
                     self.discovery = Discovery(self.id,self.host,self.port)
@@ -197,6 +200,7 @@ class Mesh:
                     raise
         return self
     async def close(self):
+        self._closed.set()
         if self.discovery:
             await self.discovery.close()
             self.discovery = None
@@ -212,6 +216,25 @@ class Mesh:
         return await self.start()
     async def __aexit__(self, *args):
         await self.close()
+    async def messages(self):
+        """Yield authenticated messages from the bounded inbox until close."""
+        while True:
+            if not self.inbox.empty():
+                yield self.inbox.get_nowait()
+                continue
+            if self._closed.is_set():
+                return
+            incoming = asyncio.create_task(self.inbox.get())
+            stopped = asyncio.create_task(self._closed.wait())
+            try:
+                done, _ = await asyncio.wait((incoming, stopped), return_when=asyncio.FIRST_COMPLETED)
+                if incoming in done:
+                    yield incoming.result()
+            finally:
+                for task in (incoming, stopped):
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(incoming, stopped, return_exceptions=True)
     def _peer(self, writer, expected=None):
         tls = writer.get_extra_info("ssl_object")
         if not tls or tls.selected_alpn_protocol() != "googly-23/1":

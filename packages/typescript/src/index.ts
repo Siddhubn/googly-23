@@ -94,6 +94,8 @@ export class Mesh {
   private readonly lan:boolean;
   private sockets=new Set<tls.TLSSocket>();
   private inbox:Array<{peer:string;value:Json|Uint8Array}>=[];
+  private messageWaiters=new Set<()=>void>();
+  private closed=true;
   private seen=new Map<string,number>();
   private handler?: (peer:string,value:Json|Uint8Array)=>Promise<Json|Uint8Array>;
   private rpcHandlers=new Map<string,(peer:string,params:Json,context:RequestContext)=>Promise<Json>>();
@@ -145,6 +147,7 @@ export class Mesh {
     s.on("tlsClientError",()=>{});
     await new Promise<void>((resolve,reject)=>{s.once("error",reject);s.listen(this.port,this.host,()=>{s.removeListener("error",reject);resolve();});});
     this.server=s; this.port=(s.address() as import("node:net").AddressInfo).port;
+    this.closed=false;
     if(this.lan){
       try {const discovery=new Discovery(this.id,this.host,this.port);await discovery.start();this.discovery=discovery;}
       catch(error){await this.close();throw error;}
@@ -164,6 +167,9 @@ export class Mesh {
     });
   }
   async close(){
+    this.closed=true;
+    for(const wake of this.messageWaiters)wake();
+    this.messageWaiters.clear();
     this.discovery?.close();this.discovery=undefined;
     for(const s of this.sockets) s.destroy();
     const server=this.server; this.server=undefined;
@@ -261,6 +267,8 @@ export class Mesh {
       if(!duplicate){
         if(this.inbox.length>=128) throw new MeshError("BUSY");
         this.inbox.push({peer,value}); this.seen.set(key,Date.now());
+        for(const wake of this.messageWaiters)wake();
+        this.messageWaiters.clear();
         if([...this.seen.keys()].filter(k=>k.startsWith(peer)).length>4096){
           const oldest=[...this.seen.keys()].find(k=>k.startsWith(peer)); if(oldest) this.seen.delete(oldest);
         }
@@ -274,6 +282,13 @@ export class Mesh {
     }
   }
   receive(){return this.inbox.shift();}
+  async *messages():AsyncGenerator<{peer:string;value:Json|Uint8Array}>{
+    while(!this.closed || this.inbox.length){
+      const message=this.receive();
+      if(message){yield message;continue;}
+      await new Promise<void>(resolve=>this.messageWaiters.add(resolve));
+    }
+  }
   registerRpc(method:string,handler:(peer:string,params:Json,context:RequestContext)=>Promise<Json>,options:{version?:string;description?:string}={}){
     if(this.capabilityMap.has(method))throw Error("method");
     this.advertise({name:method,version:options.version??"1",description:options.description??"",streaming:false,available:true});
