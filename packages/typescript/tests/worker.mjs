@@ -27,6 +27,7 @@ for await (const line of readline.createInterface({input:process.stdin})) {
     else if(c.op==='unsubscribe') {await subscriptions.get(c.peer+':'+c.topic).close();subscriptions.delete(c.peer+':'+c.topic);result=true;}
     else if(c.op==='publish') result=await mesh.publish(c.topic,c.value);
     else if(c.op==='revoke') {await mesh.revoke(c.peer); result=true;}
+    else if(c.op==='block') {await mesh.block(c.peer); result=true;}
     else if(c.op==='close') {await mesh.close(); console.log('true');break;}
     console.log(JSON.stringify(result??null));
   } catch(e) {console.log(JSON.stringify({error:e.code??e.message}));}
