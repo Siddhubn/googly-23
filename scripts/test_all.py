@@ -11,6 +11,8 @@ for command, cwd in [
     ([sys.executable, "scripts/verify_pack.py"], root),
     ([sys.executable, "scripts/check_site.py"], root),
     (["npm", "test"], root/"packages/typescript"),
+    ([sys.executable, "examples/quickstart.py"], root),
+    (["node", "examples/quickstart.mjs"], root),
     ([sys.executable, "-m", "unittest", "discover", "-s", "tests/interop", "-v"], root),
 ]:
     subprocess.run(command, cwd=cwd, env=env, check=True)

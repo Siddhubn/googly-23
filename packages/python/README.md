@@ -17,5 +17,10 @@ Use `googly-23 --help` for local profile commands. Verify the full fingerprint
 out of band before pairing. Stop running peers before editing their profiles.
 See the repository status and limitations for incomplete features.
 
+From the repository root, try the verified 13-feature local demonstration with
+`python examples/quickstart.py` after installing this package in your
+environment. The complete commands and security caveats are in
+[`docs/GETTING_STARTED.md`](../../docs/GETTING_STARTED.md).
+
 The published package prerelease predates the source-only DNS-SD implementation.
 Check the repository status before relying on discovery.
