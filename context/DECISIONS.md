@@ -72,3 +72,12 @@ started or exposed the service. The LAN-opt-in peer now creates it only after
 the TLS listener is bound, stops it on close, and fails start if multicast
 setup fails. Discovered addresses remain untrusted candidates; cached
 endpoints are still checked against the paired TLS certificate and pin on use.
+
+## ADR-014: Receiver-owned RPC deadline and handler admission
+
+Both receivers cap active RPC handlers at eight and return `BUSY` for a ninth.
+The wire `timeout_ms` sets a receiver deadline; expiration returns `TIMEOUT`.
+Python cancels the handler task through asyncio timeout. Node supplies an
+AbortSignal to the handler and retains its admission slot until the handler
+settles, including after the caller receives `TIMEOUT`. A noncooperative Node
+handler can retain a slot; releasing it early would allow unbounded work.

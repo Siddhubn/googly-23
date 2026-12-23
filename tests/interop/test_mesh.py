@@ -6,11 +6,12 @@ from pathlib import Path
 import tempfile
 import unittest
 from googly_23 import Mesh
+from googly_23.mesh import MeshError, frame
 from googly_23.wire import decode
 
 ROOT = Path(__file__).resolve().parents[2]
 GRANTS = ["message.receive", "message.request", "capability.list", "rpc.invoke:test.echo",
-          "event.subscribe:orders.created", "event.receive:orders.created"]
+          "rpc.invoke:test.slow", "event.subscribe:orders.created", "event.receive:orders.created"]
 
 class Node:
     async def start(self, path):
@@ -58,6 +59,11 @@ class Interop(unittest.IsolatedAsyncioTestCase):
             a.handler=b.handler=echo
             a.register_rpc("test.echo",echo)
             b.register_rpc("test.echo",echo)
+            async def slow(_peer,_value):
+                await asyncio.sleep(2.5 if isinstance(_value,dict) and _value.get("hold") else 1)
+                return "late"
+            a.register_rpc("test.slow",slow)
+            b.register_rpc("test.slow",slow)
             peers=[a,b,n,m]
             try:
                 for x in peers:
@@ -135,6 +141,27 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue((await n.cmd(op="publish",topic="orders.created",value={"order":4}))[m.id]["success"])
                 self.assertEqual((await m.cmd(op="eventNext",peer=n.id,topic="orders.created"))["data"],{"order":4})
                 self.assertTrue(await m.cmd(op="unsubscribe",peer=n.id,topic="orders.created"))
+                for receiver in (b,n):
+                    with self.assertRaises(MeshError) as deadline:
+                        await a._exchange(receiver.id,("127.0.0.1",receiver.port),
+                            frame("RPC_REQUEST",{"method":"test.slow","params":None,"timeout_ms":50,"streaming":False}),2)
+                    self.assertEqual(deadline.exception.code,"TIMEOUT")
+                    pending=[asyncio.create_task(a._exchange(receiver.id,("127.0.0.1",receiver.port),
+                        frame("RPC_REQUEST",{"method":"test.slow","params":{"hold":True},"timeout_ms":1200,"streaming":False}),3))
+                        for _ in range(8)]
+                    try:
+                        for _ in range(50):
+                            count=receiver.active_handlers if isinstance(receiver,Mesh) else await receiver.cmd(op="activeHandlers")
+                            if count==8:
+                                break
+                            await asyncio.sleep(.02)
+                        self.assertEqual(count,8)
+                        with self.assertRaises(MeshError) as busy:
+                            await a._exchange(receiver.id,("127.0.0.1",receiver.port),
+                                frame("RPC_REQUEST",{"method":"test.slow","params":None,"timeout_ms":1200,"streaming":False}),3)
+                        self.assertEqual(busy.exception.code,"BUSY")
+                    finally:
+                        await asyncio.gather(*pending,return_exceptions=True)
                 with self.assertRaises(Exception):
                     await a.subscribe(n.id,"orders.*",endpoint=("127.0.0.1",n.port))
                 self.assertEqual(await n.cmd(op="subscribe",peer=a.id,topic="orders.*",
