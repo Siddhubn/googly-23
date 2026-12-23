@@ -25,7 +25,8 @@ From the repository root, install the Python SDK into a virtual environment.
 ```sh
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install -e packages/python
+python -m pip install googly-23
+# For development, use: python -m pip install -e packages/python
 python examples/local_pair.py
 ```
 
@@ -33,13 +34,13 @@ The example creates two temporary identities, pairs them in process and sends
 a message. It prints `accepted True {'hello': 'world'}`. For real peers,
 verify each certificate fingerprint independently before importing it.
 
-Build the TypeScript SDK locally.
+Install the TypeScript/Node SDK from npm.
 
 ```sh
-cd packages/typescript
-npm ci
-npm test
+npm install googly-23
 ```
+
+Both packages are development alphas. Python imports use `googly_23` and Node imports use `googly-23`.
 
 These installation steps may require network access to obtain dependencies.
 Once dependencies are provisioned, the SDKs operate without hosted services.
@@ -80,7 +81,8 @@ identify what is implemented today.
 
 ## Development and tests
 
-After installing the SDK dependencies:
+For a source checkout, install the Python package in editable mode and run
+`npm ci && npm test` in `packages/typescript`. Then run from the root
 
 ```sh
 python3 scripts/test_all.py
@@ -88,8 +90,8 @@ python3 scripts/test_all.py
 
 The interoperability tests require local TCP socket permission. They exercise
 Python and Node peers in all four language directions. Build and release
-instructions are in [publishing](context/PUBLISHING.md). No registry release
-has been performed.
+instructions are in [publishing](context/PUBLISHING.md). The Python alpha is
+available on [PyPI](https://pypi.org/project/googly-23/) and the Node alpha on [npm](https://www.npmjs.com/package/googly-23).
 
 ## Documentation site
 

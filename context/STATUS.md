@@ -1,7 +1,7 @@
 # Persistent development status
 
 Updated 2026-12-23 UTC. Branch master, initial design pack and implementation
-remain uncommitted. Publication not authorized and not performed.
+were committed to main. Python and Node development alphas are publicly distributed.
 
 ## Current phase
 P0 foundation and P1 messaging slice in progress.
@@ -27,9 +27,13 @@ open. No release readiness claim.
 - P2 messaging extensions, RPC, events, files and capabilities, then P3
   hardening. MD-04–07 and MD-09 remain pending.
 - P4–P6 optional MD-10–16 and MD-18 remain pending. P7 release gates and P8
-  authorized publication remain pending.
+  stable release gates and subsequent release approvals remain pending.
 
 ## Next actions
 1. Implement bounded session admission and persistent session lifecycle.
 2. Add opt-in DNS-SD discovery in both SDKs with spoof/expiry tests.
 3. Complete CLI/config contracts and expand adversarial and platform coverage.
+
+## Public distribution
+
+PyPI: 0.1.0a1 (wheel and sdist). npm: 0.1.0-alpha.2 (latest tag). Both were installed from their public registries in fresh environments. The npm alpha tag still points to 0.1.0-alpha.1. These are development prereleases.

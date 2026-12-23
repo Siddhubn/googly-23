@@ -40,3 +40,14 @@ and imported Mesh. Installed npm dependency metadata lists MIT, BSD-3-Clause,
   the expected title and page content.
 - `PYTHONPATH=packages/python/src python3 examples/local_pair.py` passed.
 - GitHub Pages deployment has not run. This checkout has no Git remote.
+
+## Public release verification
+
+- PyPI 0.1.0a1: public index lists the wheel and normalized source archive.
+  A fresh venv ran `pip install googly-23`, imported Mesh and ran CLI help.
+- npm 0.1.0-alpha.2: staged, approved with account 2FA, and verified as
+  the latest tag. A fresh project ran `npm install googly-23` and imported Mesh.
+- The initial npm alpha.1 submission also became public after a delay.
+- The first PyPI source upload was rejected due to legacy naming. A normalized
+  source archive built with current setuptools was accepted. Release builds
+  now require setuptools 77 or newer.

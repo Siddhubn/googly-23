@@ -6,12 +6,16 @@ from pathlib import Path
 import subprocess
 import sys
 import tomllib
+from importlib.metadata import version
+
+if int(version("setuptools").split(".")[0]) < 77:
+    raise SystemExit("Release builds require setuptools >= 77 for normalized source archives")
 
 root = Path(__file__).resolve().parents[1]
 py = tomllib.loads((root / "packages/python/pyproject.toml").read_text())["project"]
 js = json.loads((root / "packages/typescript/package.json").read_text())
 assert py["name"] == js["name"] == "googly-23"
-assert py["version"] == "0.1.0a1" and js["version"] == "0.1.0-alpha.1", "Review version mapping before release"
+assert py["version"] == "0.1.0a1" and js["version"] == "0.1.0-alpha.2", "Review version mapping before release"
 out = root / "artifacts" / "release" / js["version"]
 out.mkdir(parents=True, exist_ok=True)
 def run(args, cwd):

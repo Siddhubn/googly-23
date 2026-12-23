@@ -14,11 +14,11 @@ Offline bundle: OS/arch/runtime-specific wheelhouse with transitive/build deps, 
 
 ## Current prerelease
 
-The development versions are Python `0.1.0a1` and npm `0.1.0-alpha.1`.
+The published development versions are Python `0.1.0a1` and npm `0.1.0-alpha.2`.
 P1 remains incomplete. Review STATUS and LIMITATIONS before any public
 prerelease. Stable release gates have not passed.
 
-Run `python3 scripts/build_release.py` with Python build tooling, cryptography,
+Run `python3 scripts/build_release.py` with setuptools 77+, wheel, cryptography,
 Node and TypeScript dependencies installed. This runs local tests and writes
 artifacts and SHA-256 checksums under `artifacts/release/`. It never publishes
 or reads credentials.
@@ -30,8 +30,13 @@ publish token with the appropriate 2FA setting for noninteractive publishing.
 PyPI tokens use the `__token__` username. Check registry ownership and current
 policies before uploading.
 
-After a prerelease is published, consumers can install with
-`python -m pip install --pre googly-23` and
-`npm install googly-23@alpha` if the npm alpha tag was used. Stable default
+The verified public install commands are
+`python -m pip install googly-23` and `npm install googly-23`. Stable default
 install commands require a stable release. Other languages can implement the
 documented wire protocol; native SDKs currently cover Python and Node.
+
+## Release verification
+
+PyPI 0.1.0a1 is publicly available as a wheel and normalized source archive. A fresh virtual environment installed it using `pip install googly-23`. The source archive required a modern setuptools backend for its normalized name.
+
+npm 0.1.0-alpha.2 was approved through staged publishing with the latest tag. The initial alpha.1 is also visible with the alpha tag. A fresh npm project installed the latest tag and imported Mesh successfully.
