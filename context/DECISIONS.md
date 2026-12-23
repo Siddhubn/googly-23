@@ -114,3 +114,11 @@ codes before constructing a typed MeshError. They preserve retryability and
 the correlated request ID, while leaving the remote message out of exception
 text. Local errors default to nonretryable. The application must still decide
 whether a particular operation is safe to retry.
+
+## ADR-019: Shared handler admission for request/reply
+
+REQUEST and RPC_REQUEST now share the receiver's eight-handler cap. Both
+enforce wire `timeout_ms` and return correlated `TIMEOUT` or `BUSY` errors.
+Python cancels a timed-out request handler. Node supplies an AbortSignal and
+retains its slot until handler settlement, as for RPC. This preserves bounded
+admission while the session manager and wire CANCEL remain pending.

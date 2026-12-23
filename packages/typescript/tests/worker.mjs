@@ -1,7 +1,13 @@
 import { Mesh } from '../dist/index.js';
 import readline from 'node:readline';
 const mesh=await Mesh.create({directory:process.argv[2]});
-mesh.onRequest(async (_peer,v)=>v);
+mesh.onRequest(async (_peer,v,context)=>{
+  if(v?.slow)return new Promise(resolve=>{
+    const timer=setTimeout(()=>resolve('late'),1000);
+    context.signal.addEventListener('abort',()=>{clearTimeout(timer);resolve('cancelled');},{once:true});
+  });
+  return v;
+});
 mesh.registerRpc('test.echo',async (_peer,v)=>v);
 mesh.registerRpc('test.slow',async (_peer,_v,context)=>new Promise(resolve=>{
   const timer=setTimeout(()=>resolve('late'),_v?.hold?2500:1000);

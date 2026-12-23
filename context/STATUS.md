@@ -28,6 +28,8 @@ merged through [PR #3](https://github.com/Siddhubn/googly-23/pull/3) at
   request/reply with registered handler, and bounded per-peer broadcast fanout
   and async message iterators in both SDKs. See [broadcast evidence](VERIFICATION_BROADCAST_2026-12-23.md)
   and [iterator evidence](VERIFICATION_MESSAGE_ITERATORS_2026-12-23.md).
+  Request handlers now enforce receiver deadlines and share an eight-handler
+  admission cap with RPC. See [request evidence](VERIFICATION_REQUEST_DEADLINES_2026-12-23.md).
 - MD-04 partial: exact-topic subscriptions and best-effort event delivery over
   mutual TLS in both SDKs. Four language pairings, denial and grant removal
   passed locally. See [event evidence](VERIFICATION_EVENTS_2026-12-23.md).

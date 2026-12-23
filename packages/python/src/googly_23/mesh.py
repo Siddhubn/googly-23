@@ -385,8 +385,20 @@ class Mesh:
                     if not self.handler:
                         await self._write(w,frame("ERROR",dict(code="NOT_FOUND",message="No request handler",retryable=False),reply_to=f["id"]))
                         return
-                    async with asyncio.timeout(ms/1000):
-                        result = await self.handler(peer,value)
+                    if self.active_handlers >= 8:
+                        await self._write(w,frame("ERROR",dict(code="BUSY",message="Handler limit",retryable=True),reply_to=f["id"]))
+                        return
+                    admission.reschedule(asyncio.get_running_loop().time()+ms/1000+5)
+                    self.active_handlers += 1
+                    try:
+                        try:
+                            async with asyncio.timeout(ms/1000):
+                                result = await self.handler(peer,value)
+                        except TimeoutError:
+                            await self._write(w,frame("ERROR",dict(code="TIMEOUT",message="Handler deadline",retryable=False),reply_to=f["id"]))
+                            return
+                    finally:
+                        self.active_handlers -= 1
                     await self._write(w,frame("RESPONSE",payload(result),reply_to=f["id"]))
         except (Exception, asyncio.CancelledError):
             pass
