@@ -48,6 +48,8 @@ export class Mesh {
   private inbox:Array<{peer:string;value:Json|Uint8Array}>=[];
   private seen=new Map<string,number>();
   private handler?: (peer:string,value:Json|Uint8Array)=>Promise<Json|Uint8Array>;
+  private rpcHandlers=new Map<string,(peer:string,params:Json)=>Promise<Json>>();
+  private capabilityMap=new Map<string,{name:string;version:string;description:string;streaming:boolean;available:boolean}>();
   private constructor(private identity:Identity,public host:string,public port:number,lan:boolean){this.lan=lan;}
   static async create(opts:{directory:string;host?:string;port?:number;lan?:boolean}):Promise<Mesh>{
     const host=opts.host??"127.0.0.1";
@@ -114,9 +116,22 @@ export class Mesh {
   }
   private async accept(s:tls.TLSSocket){
     const peer=this.peer(s),r=new Reader(s); await this.hello(r,s,peer);
-    const f=await r.read(),action=f.type==="MESSAGE"?"message.receive":f.type==="REQUEST"?"message.request":"";
+    const f=await r.read(),action=f.type==="MESSAGE"?"message.receive":f.type==="REQUEST"?"message.request":f.type==="CAP_LIST"?"capability.list":f.type==="RPC_REQUEST"?"rpc.invoke:"+String(f.body.method??""):"";
     if(!action || !this.identity.trust[peer]?.grants.includes(action)){
       await write(s,frame("ERROR",{code:"FORBIDDEN",message:"Operation denied",retryable:false},{reply_to:f.id}));return;
+    }
+    if(f.type==="CAP_LIST"){
+      if(Object.keys(f.body).some(k=>k!=="filter") || f.body.filter!==undefined&&typeof f.body.filter!=="string")throw Error("body");
+      const prefix=f.body.filter??"",items=[...this.capabilityMap.values()].filter(c=>c.name.startsWith(prefix));
+      await write(s,frame("CAP_RESULT",{items},{reply_to:f.id}));return;
+    }
+    if(f.type==="RPC_REQUEST"){
+      if(Object.keys(f.body).sort().join(",")!=="method,params,streaming,timeout_ms"||f.body.streaming!==false||
+         !Number.isInteger(f.body.timeout_ms)||f.body.timeout_ms<1||f.body.timeout_ms>120000)throw Error("body");
+      const fn=this.rpcHandlers.get(f.body.method);
+      if(!fn){await write(s,frame("ERROR",{code:"NOT_FOUND",message:"Capability unavailable",retryable:false},{reply_to:f.id}));return;}
+      const result=await fn(peer,f.body.params);
+      await write(s,frame("RPC_RESULT",{value:result},{reply_to:f.id}));return;
     }
     const required=f.type==="MESSAGE"?["kind","data","ack"]:["kind","data","timeout_ms"];
     if(Object.keys(f.body).length!==3 || required.some(k=>!Object.hasOwn(f.body,k)) || f.reply_to || f.stream || f.seq!==undefined) throw Error("body");
@@ -142,6 +157,23 @@ export class Mesh {
     }
   }
   receive(){return this.inbox.shift();}
+  registerRpc(method:string,handler:(peer:string,params:Json)=>Promise<Json>,options:{version?:string;description?:string}={}){
+    if(!/^[a-z0-9_-]+(?:\.[a-z0-9_-]+)*$/.test(method)||this.rpcHandlers.has(method))throw Error("method");
+    this.rpcHandlers.set(method,handler);
+    this.capabilityMap.set(method,{name:method,version:options.version??"1",description:options.description??"",streaming:false,available:true});
+  }
+  async capabilities(peer:string,endpoint?:{host:string;port:number},filter?:string,timeoutMs=10000){
+    const f=frame("CAP_LIST",filter===undefined?{}:{filter});
+    const r=await this.exchange(peer,endpoint,f,timeoutMs);
+    if(r?.type!=="CAP_RESULT"||!Array.isArray(r.body.items))throw new MeshError("INVALID_FRAME");
+    return r.body.items;
+  }
+  async invoke(peer:string,method:string,params:Json,endpoint?:{host:string;port:number},timeoutMs=10000):Promise<Json>{
+    const f=frame("RPC_REQUEST",{method,params,timeout_ms:timeoutMs,streaming:false});
+    const r=await this.exchange(peer,endpoint,f,timeoutMs);
+    if(r?.type!=="RPC_RESULT"||Object.keys(r.body).join(",")!=="value")throw new MeshError("INVALID_FRAME");
+    return r.body.value;
+  }
   onRequest(handler:(peer:string,value:Json|Uint8Array)=>Promise<Json|Uint8Array>){this.handler=handler;}
   private async exchange(peer:string,endpoint:{host:string;port:number}|undefined,f:Frame,timeoutMs:number){
     if(!this.identity.trust[peer]) throw new MeshError("UNAUTHENTICATED");

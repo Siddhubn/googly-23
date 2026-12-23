@@ -1,7 +1,6 @@
 # Persistent development status
 
-Updated 2026-12-23 UTC. Branch master, initial design pack and implementation
-were committed to main. Python and Node development alphas are publicly distributed.
+Updated 2026-12-23 UTC. Source changes are committed to main. Python and Node development alphas are publicly distributed.
 
 ## Current phase
 P0 foundation and P1 messaging slice in progress.
@@ -10,6 +9,7 @@ P0 foundation and P1 messaging slice in progress.
 - MD-01 partial: local P-256 identities, explicit fingerprint pairing, pins,
   grants and revocation, TLS 1.3 mutual authentication.
 - MD-02 partial: opt-in IPv4 DNS-SD announcement/lookup, private-source validation, bounded peer cache, TTL and trusted-only filtering. Real LAN verification pending.
+- MD-05 partial: registered non-streaming RPC and capability listing with per-method grants. Schema validation and streaming remain pending.
 - MD-03 partial: JSON/binary messages, ACK, bounded inbox, in-memory dedup,
   request/reply with registered handler.
 - MD-08 partial: Python async and TypeScript ESM SDKs, local profile CLI.
@@ -25,15 +25,14 @@ open. No release readiness claim.
 - Complete P1 session lifecycle, bounded admission, configuration, CLI and
   security tests. See [limitations](LIMITATIONS.md) and ADR-010 in
   [decisions](DECISIONS.md).
-- P2 messaging extensions, RPC, events, files and capabilities, then P3
-  hardening. MD-04–07 and MD-09 remain pending.
+- P2 events and file transfer remain pending. RPC/capabilities are partial. P3 hardening and MD-09 remain pending.
 - P4–P6 optional MD-10–16 and MD-18 remain pending. P7 release gates and P8
   stable release gates and subsequent release approvals remain pending.
 
 ## Next actions
 1. Test DNS-SD on a real private IPv4 LAN and across OS interfaces.
 2. Implement persistent sessions, bounded handshake admission and reconnect lifecycle.
-3. Continue the P2 events/RPC/file vertical slices with cross-language tests.
+3. Implement events/pub-sub and file transfer with cross-language security tests.
 
 ## Public distribution
 
