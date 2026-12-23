@@ -10,9 +10,27 @@ export type { FileManifest, FileEntry, DirectoryEntry } from "./files.js";
 export type { Invitation } from "./identity.js";
 export type Json = null|boolean|number|string|Json[]|{[key:string]:Json};
 export interface RequestContext {requestId:string;signal:AbortSignal}
+export interface Capability {name:string;version:string;description?:string;input_schema?:Record<string,Json>;output_schema?:Record<string,Json>;streaming:boolean;metadata?:Record<string,Json>;available:boolean}
 export class MeshError extends Error {constructor(public code:string){super(code);}}
 const topicName=/^[a-z0-9_-]+(?:\.[a-z0-9_-]+)*$/;
 const eventId=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+function validateCapability(value:Capability):Capability {
+  if(!value || typeof value!=="object" || Array.isArray(value) ||
+    Object.keys(value).some(k=>!["name","version","description","input_schema","output_schema","streaming","metadata","available"].includes(k)) ||
+    typeof value.name!=="string" || value.name.length<1 || value.name.length>128 || !topicName.test(value.name) ||
+    typeof value.version!=="string" || value.version.length<1 || value.version.length>64 || !/^[\x00-\x7f]+$/.test(value.version) ||
+    typeof value.streaming!=="boolean" || typeof value.available!=="boolean" ||
+    (value.description!==undefined && (typeof value.description!=="string" || value.description.length>512)))throw new MeshError("INVALID_ARGUMENT");
+  for(const key of ["input_schema","output_schema","metadata"] as const){
+    const item=value[key];
+    if(item!==undefined && (!item || typeof item!=="object" || Array.isArray(item)))throw new MeshError("INVALID_ARGUMENT");
+  }
+  try {
+    if(value.metadata && Buffer.byteLength(JSON.stringify(value.metadata))>16384)throw new MeshError("INVALID_ARGUMENT");
+    encode(frame("CAP_RESULT",{items:[value]}));
+  } catch {throw new MeshError("INVALID_ARGUMENT");}
+  return value;
+}
 function frame(type:string,body:Record<string,any>,extra:Partial<Frame>={}):Frame {
   return {v:1,id:randomUUID(),type,body,...extra};
 }
@@ -80,7 +98,7 @@ export class Mesh {
   private handler?: (peer:string,value:Json|Uint8Array)=>Promise<Json|Uint8Array>;
   private rpcHandlers=new Map<string,(peer:string,params:Json,context:RequestContext)=>Promise<Json>>();
   private activeHandlers=0;
-  private capabilityMap=new Map<string,{name:string;version:string;description:string;streaming:boolean;available:boolean}>();
+  private capabilityMap=new Map<string,Capability>();
   private subscriptions=new Map<string,Map<tls.TLSSocket,string>>();
   private constructor(private identity:Identity,public host:string,public port:number,lan:boolean){this.lan=lan;}
   static async create(opts:{directory:string;host?:string;port?:number;lan?:boolean}):Promise<Mesh>{
@@ -203,7 +221,7 @@ export class Mesh {
       await write(s,frame("ERROR",{code:"FORBIDDEN",message:"Operation denied",retryable:false},{reply_to:f.id}));return;
     }
     if(f.type==="CAP_LIST"){
-      if(Object.keys(f.body).some(k=>k!=="filter") || f.body.filter!==undefined&&typeof f.body.filter!=="string")throw Error("body");
+      if(Object.keys(f.body).some(k=>k!=="filter") || f.body.filter!==undefined&&(typeof f.body.filter!=="string"||f.body.filter.length>128))throw Error("body");
       const prefix=f.body.filter??"",items=[...this.capabilityMap.values()].filter(c=>c.name.startsWith(prefix));
       await write(s,frame("CAP_RESULT",{items},{reply_to:f.id}));return;
     }
@@ -257,15 +275,24 @@ export class Mesh {
   }
   receive(){return this.inbox.shift();}
   registerRpc(method:string,handler:(peer:string,params:Json,context:RequestContext)=>Promise<Json>,options:{version?:string;description?:string}={}){
-    if(!/^[a-z0-9_-]+(?:\.[a-z0-9_-]+)*$/.test(method)||this.rpcHandlers.has(method))throw Error("method");
+    if(this.capabilityMap.has(method))throw Error("method");
+    this.advertise({name:method,version:options.version??"1",description:options.description??"",streaming:false,available:true});
     this.rpcHandlers.set(method,handler);
-    this.capabilityMap.set(method,{name:method,version:options.version??"1",description:options.description??"",streaming:false,available:true});
+  }
+  advertise(capability:Capability){
+    const item=validateCapability(capability);
+    if(this.rpcHandlers.has(item.name) || (!this.capabilityMap.has(item.name)&&this.capabilityMap.size>=128))throw new MeshError("RESOURCE_EXHAUSTED");
+    const candidate=new Map(this.capabilityMap);candidate.set(item.name,item);
+    try {if(encode(frame("CAP_RESULT",{items:[...candidate.values()]})).length>524288)throw Error("size");}
+    catch {throw new MeshError("RESOURCE_EXHAUSTED");}
+    this.capabilityMap.set(item.name,structuredClone(item));
   }
   async capabilities(peer:string,endpoint?:{host:string;port:number},filter?:string,timeoutMs=10000){
     const f=frame("CAP_LIST",filter===undefined?{}:{filter});
     const r=await this.exchange(peer,endpoint,f,timeoutMs);
-    if(r?.type!=="CAP_RESULT"||!Array.isArray(r.body.items))throw new MeshError("INVALID_FRAME");
-    return r.body.items;
+    if(r?.type!=="CAP_RESULT"||Object.keys(r.body).join(",")!=="items"||!Array.isArray(r.body.items)||r.body.items.length>128)throw new MeshError("INVALID_FRAME");
+    try {return r.body.items.map((item:Capability)=>validateCapability(item));}
+    catch {throw new MeshError("INVALID_FRAME");}
   }
   async invoke(peer:string,method:string,params:Json,endpoint?:{host:string;port:number},timeoutMs=10000):Promise<Json>{
     const f=frame("RPC_REQUEST",{method,params,timeout_ms:timeoutMs,streaming:false});
