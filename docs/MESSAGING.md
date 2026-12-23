@@ -39,3 +39,24 @@ means the receiver accepted the message into its bounded inbox. It does not
 mean an application processed or saved it. The operation makes no automatic
 retry and provides no all-or-nothing group delivery. Current tests cover
 Python and Node peers on Linux loopback. Real-LAN behavior remains unverified.
+
+## Consume incoming messages
+
+Both SDKs also expose an async iterator over the existing bounded inbox.
+Messages carry the authenticated sender peer ID. The iterator ends after the
+peer closes and buffered messages are drained. Multiple consumers divide the
+inbox; they do not each receive a copy.
+
+```python
+async for peer_id, value in mesh.messages():
+    print(peer_id, value)
+```
+
+```ts
+for await (const {peer, value} of mesh.messages()) {
+  console.log(peer, value);
+}
+```
+
+Keep the peer started while consuming. A receiver queues at most 128 messages;
+the acknowledgement reflects successful admission to that queue.

@@ -26,6 +26,8 @@ Current socket tracking closes connections for all peers on a block or revoke;
 per-peer connection ownership remains session-manager work.
 Broadcast is a bounded set of individual sends. Delivery can succeed for some
 peers and fail for others. It has no group transaction or durable queue.
+The async message iterator reads the same volatile inbox as the polling API;
+messages are lost on process exit and separate consumers divide the queue.
 Exact-topic events are available in the current source SDKs. Subscriptions
 use one connection each and have no heartbeat, automatic resubscribe,
 retention or replay. A successful publish write does not prove application

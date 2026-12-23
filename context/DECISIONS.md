@@ -98,3 +98,11 @@ copied at registration and are returned only to peers granted
 `capability.list` over authenticated TLS. A standalone advertised capability
 does not register or authorize a callable RPC method. This uses the existing
 CAP_LIST/CAP_RESULT v1 wire contract.
+
+## ADR-017: Async message iteration over the bounded inbox
+
+`messages()` in both SDKs consumes the same 128-message inbox used by the
+existing receive API. Concurrent consumers divide messages; there is no
+implicit broadcast. Closing a peer wakes waiting iterators, which drain any
+remaining buffered messages and then finish. No wire change or additional
+queue is introduced.

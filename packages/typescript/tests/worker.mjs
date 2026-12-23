@@ -8,6 +8,7 @@ mesh.registerRpc('test.slow',async (_peer,_v,context)=>new Promise(resolve=>{
   context.signal.addEventListener('abort',()=>{clearTimeout(timer);resolve('cancelled');},{once:true});
 }));
 await mesh.start();
+const messages=mesh.messages();
 const subscriptions=new Map();
 console.log(JSON.stringify({id:mesh.id,port:mesh.port,invite:mesh.exportInvitation()}));
 for await (const line of readline.createInterface({input:process.stdin})) {
@@ -23,6 +24,7 @@ for await (const line of readline.createInterface({input:process.stdin})) {
     else if(c.op==='invoke') result=await mesh.invoke(c.peer,c.method,c.value,c.endpoint);
     else if(c.op==='activeHandlers') result=mesh.activeHandlers;
     else if(c.op==='receive') result=mesh.receive()??null;
+    else if(c.op==='nextMessage') result=(await messages.next()).value??null;
     else if(c.op==='subscribe') {const subscription=await mesh.subscribe(c.peer,c.topic,c.endpoint);subscriptions.set(c.peer+':'+c.topic,subscription);result=true;}
     else if(c.op==='eventNext') {const event=await subscriptions.get(c.peer+':'+c.topic).next();result=event.value??null;}
     else if(c.op==='unsubscribe') {await subscriptions.get(c.peer+':'+c.topic).close();subscriptions.delete(c.peer+':'+c.topic);result=true;}
