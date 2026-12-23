@@ -10,10 +10,10 @@ Current change: file-manifest primitives were merged to `main` through
 `f110693`.
 
 The Python/Node quickstarts and feature tour were merged through
-[PR #2](https://github.com/Siddhubn/googly-23/pull/2) at `b53f024`. A separate
-15-second, plain-language demo and an everyday-language generation prompt are
-now being added. See the verification evidence linked below after this change
-is merged.
+[PR #2](https://github.com/Siddhubn/googly-23/pull/2) at `b53f024`. The
+15-second plain-language demo and everyday-language generation prompt were
+merged through [PR #3](https://github.com/Siddhubn/googly-23/pull/3) at
+`fc7c543`. See the linked verification evidence below.
 
 ## Implemented
 - MD-01 partial: local P-256 identities, explicit fingerprint pairing, pins,
