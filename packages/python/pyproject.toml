@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=65", "wheel"]
+build-backend = "setuptools.build_meta"
+[project]
+name = "googly-23"
+version = "0.1.0a1"
+requires-python = ">=3.11"
+description = "Offline authenticated peer communication"
+license = {text = "Apache-2.0"}
+dependencies = ["cryptography>=41"]
+[tool.setuptools.packages.find]
+where = ["src"]
+[tool.setuptools.package-data]
+googly_23 = ["py.typed"]
+[project.scripts]
+googly-23 = "googly_23.cli:main"

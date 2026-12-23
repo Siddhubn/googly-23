@@ -1,0 +1,97 @@
+"""Real loopback TLS tests. Run with PYTHONPATH=packages/python/src python3 -m unittest discover -s tests/interop."""
+import asyncio
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from googly_23 import Mesh
+from googly_23.wire import decode
+
+ROOT = Path(__file__).resolve().parents[2]
+GRANTS = ["message.receive", "message.request"]
+
+class Node:
+    async def start(self, path):
+        self.proc = await asyncio.create_subprocess_exec("node", str(ROOT/"packages/typescript/tests/worker.mjs"), str(path),
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE)
+        self.info = json.loads(await self.proc.stdout.readline())
+        self.id, self.port = self.info["id"], self.info["port"]
+        return self
+    async def cmd(self, **c):
+        self.proc.stdin.write(json.dumps(c).encode()+b"\n")
+        await self.proc.stdin.drain()
+        line = await asyncio.wait_for(self.proc.stdout.readline(), 15)
+        if not line:
+            raise RuntimeError("node worker exited")
+        return json.loads(line)
+    async def close(self):
+        await self.cmd(op="close")
+        self.proc.stdin.close()
+        try:
+            await asyncio.wait_for(self.proc.wait(), 3)
+        except TimeoutError:
+            self.proc.kill()
+            await self.proc.wait()
+
+class Wire(unittest.TestCase):
+    def test_vectors(self):
+        vectors=json.loads((ROOT/"protocol/test-vectors/frames.json").read_text())["vectors"]
+        for v in vectors:
+            with self.subTest(v=v["name"]):
+                raw=bytes.fromhex(v["frame_hex"])
+                if v["valid"]:
+                    self.assertEqual(decode(raw),v["expected"])
+                else:
+                    with self.assertRaises((ValueError, UnicodeError)):
+                        decode(raw)
+
+class Interop(unittest.IsolatedAsyncioTestCase):
+    async def test_matrix(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            a=await Mesh(Path(tmp)/"a").start()
+            b=await Mesh(Path(tmp)/"b").start()
+            n=await Node().start(Path(tmp)/"n")
+            m=await Node().start(Path(tmp)/"m")
+            async def echo(peer,v): return v
+            a.handler=b.handler=echo
+            peers=[a,b,n,m]
+            try:
+                for x in peers:
+                    for y in peers:
+                        if x is y: continue
+                        inv=y.export_invitation() if isinstance(y,Mesh) else y.info["invite"]
+                        if isinstance(x,Mesh):
+                            x.pair(inv,verified_fingerprint=inv["cert_sha256"],grants=GRANTS)
+                        else:
+                            self.assertEqual(await x.cmd(op="pair",invite=inv,grants=GRANTS),y.id)
+                for x in peers:
+                    for y in peers:
+                        if x is y: continue
+                        endpoint={"host":"127.0.0.1","port":y.port}
+                        value={"hello":"ನಮಸ್ಕಾರ"}
+                        if isinstance(x,Mesh):
+                            ack=await x.send(y.id,value,endpoint=("127.0.0.1",y.port))
+                            reply=await x.request(y.id,value,endpoint=("127.0.0.1",y.port))
+                        else:
+                            ack=await x.cmd(op="send",peer=y.id,value=value,endpoint=endpoint)
+                            reply=await x.cmd(op="request",peer=y.id,value=value,endpoint=endpoint)
+                        self.assertEqual(ack,{"status":"accepted"}, (x.id,y.id,ack))
+                        self.assertEqual(reply,value,(x.id,y.id,reply))
+                binary=bytes(range(256))*4
+                self.assertEqual(await a.request(n.id,binary,endpoint=("127.0.0.1",n.port)),binary)
+                import base64
+                encoded=base64.b64encode(binary).decode()
+                self.assertEqual(await n.cmd(op="binary",peer=a.id,value=encoded,endpoint={"host":"127.0.0.1","port":a.port}),encoded)
+                with self.assertRaises(Exception):
+                    await a.send(n.id,"wrong endpoint",endpoint=("127.0.0.1",b.port),timeout=3)
+                with self.assertRaises(ValueError):
+                    a.pair(n.info["invite"],verified_fingerprint="0"*64)
+                a.grant(n.id,[])
+                denied=await n.cmd(op="send",peer=a.id,value="denied",endpoint={"host":"127.0.0.1","port":a.port})
+                self.assertEqual(denied["error"],"FORBIDDEN")
+                await a.revoke(n.id)
+                denied=await n.cmd(op="send",peer=a.id,value="denied",endpoint={"host":"127.0.0.1","port":a.port})
+                self.assertIn("error",denied)
+            finally:
+                await asyncio.gather(a.close(),b.close(),n.close(),m.close())

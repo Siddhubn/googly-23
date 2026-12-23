@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="googly-23 is an offline-first Python and TypeScript peer communication toolkit with explicit certificate pairing and encrypted messaging.">
+  <meta name="theme-color" content="#0b0b0b">
+  <meta property="og:title" content="googly-23 — Offline peer communication">
+  <meta property="og:description" content="Explore the local-first peer SDKs, setup instructions, security model and development roadmap.">
+  <meta property="og:type" content="website">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+  <script src="site.js" defer></script>
+  <title>googly-23 — Offline peer communication</title>
+</head>
+<body>
+  <a class="skip-link" href="#content">Skip to content</a>
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <a class="brand" href="#content">googly-23</a>
+      <nav class="site-nav" aria-label="Sections">
+        <ul>
+          <li><a href="#what">What it is</a></li>
+          <li><a href="#used">Use cases</a></li>
+          <li><a href="#run">Run locally</a></li>
+          <li><a href="#stack">Tech stack</a></li>
+          <li><a href="#security">Security</a></li>
+          <li><a href="#future">Future scope</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+  <main>
+    <section class="hero" aria-labelledby="content">
+      <div class="wrap hero-grid">
+        <div class="hero-copy">
+          <p class="kicker">Python · TypeScript · Local networking</p>
+          <h1 id="content" tabindex="-1">googly-23</h1>
+          <p class="tagline">Connect peers on your own network with explicit trust and encrypted communication.</p>
+          <ul class="badges" aria-label="Project technologies">
+            <li>Python 3.11+</li><li>Node 22+</li><li>TLS 1.3</li><li>Apache-2.0</li><li>Development alpha</li>
+          </ul>
+          <div class="hero-actions">
+            <a class="btn btn-live" href="#run">Get started</a>
+            <a class="btn btn-github" href="https://github.com/Siddhubn/googly-23">View on GitHub</a>
+          </div>
+        </div>
+        <aside class="hero-aside" aria-label="Project overview">
+          <svg class="mark" viewBox="0 0 160 160" fill="none" aria-hidden="true">
+            <path d="M24 80 80 24 136 80 80 136Z M24 80h112 M80 24v112" stroke="#fff" stroke-width="2"/>
+            <circle cx="80" cy="80" r="28" stroke="#e10600" stroke-width="3"/>
+            <g fill="#e10600"><circle cx="80" cy="24" r="7"/><circle cx="24" cy="80" r="7"/><circle cx="136" cy="80" r="7"/><circle cx="80" cy="136" r="7"/></g>
+            <circle cx="80" cy="80" r="5" fill="#fff"/>
+          </svg>
+          <dl class="aside-facts">
+            <div><dt>Transport</dt><dd>Mutual TLS over TCP</dd></div>
+            <div><dt>Trust</dt><dd>Explicit certificate verification</dd></div>
+            <div><dt>Availability</dt><dd>Manual endpoints in the current alpha</dd></div>
+          </dl>
+        </aside>
+      </div>
+    </section>
+    <section class="section" id="what" aria-labelledby="what-heading">
+      <div class="wrap">
+        <div class="section-head"><p class="section-index">01</p><h2 id="what-heading">What it is</h2></div>
+        <div class="prose">
+          <p>googly-23 is an offline-first peer communication library for Python and Node. It provides local identities, bilateral certificate pairing, encrypted messages and request/reply across both SDKs.</p>
+          <p>The current development alpha uses explicit host and port endpoints. Automatic discovery, persistent sessions and advanced modules are still in development. Review the security limitations before using it outside a controlled environment.</p>
+        </div>
+        <div class="card-grid">
+          <article class="card"><h3>Identity</h3><p>Each private profile has a P-256 identity. Verify the full certificate fingerprint through a trusted channel before pairing.</p></article>
+          <article class="card"><h3>Messaging</h3><p>Exchange JSON or binary payloads with acknowledgements and registered request handlers.</p></article>
+          <article class="card"><h3>Local by default</h3><p>Listeners bind to loopback by default. Runtime communication needs no hosted API, account or telemetry service.</p></article>
+        </div>
+      </div>
+    </section>
+    <section class="section" id="used" aria-labelledby="used-heading">
+      <div class="wrap">
+        <div class="section-head"><p class="section-index">02</p><h2 id="used-heading">Where it is used</h2></div>
+        <div class="card-grid">
+          <article class="card"><h3>Local applications</h3><p>Connect cooperating processes on a workstation using explicit profiles and permissions.</p></article>
+          <article class="card"><h3>Cross-language tools</h3><p>Send structured data between Python and Node services over authenticated connections.</p></article>
+          <article class="card"><h3>Future integrations</h3><p>Local AI, agents, file transfer and event distribution are planned. These capabilities are not available in the current alpha.</p></article>
+        </div>
+      </div>
+    </section>
+    <section class="section" id="run" aria-labelledby="run-heading">
+      <div class="wrap">
+        <div class="section-head"><p class="section-index">03</p><h2 id="run-heading">Run it locally</h2></div>
+        <div class="prose">
+          <p>From a source checkout, install Python 3.11 or newer and Node 22 or newer. Provision dependencies before going offline. The package names are provisional and registry publication has not been performed.</p>
+        </div>
+        <div class="copyable">
+          <div class="code-bar"><p class="block-label">Python setup</p><button class="copy-button" data-copy="python-setup" type="button">Copy</button></div>
+          <pre><code id="python-setup">python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e packages/python
+googly-23 --profile ./private-a init</code></pre>
+        </div>
+        <div class="copyable">
+          <div class="code-bar"><p class="block-label">TypeScript build</p><button class="copy-button" data-copy="ts-setup" type="button">Copy</button></div>
+          <pre><code id="ts-setup">cd packages/typescript
+npm ci
+npm test
+node dist/cli.js --help</code></pre>
+        </div>
+        <div class="prose">
+          <h3>Pair two local peers</h3>
+          <ol class="steps">
+            <li>Run <code>googly-23 --profile ./private-a init</code> and repeat with <code>./private-b</code>. Save each JSON invitation to a file.</li>
+            <li>Verify each full <code>cert_sha256</code> through a trusted channel. Import the other invitation with <code>pair FILE --fingerprint HASH --grant message.receive</code> under each profile.</li>
+            <li>Start the receiver with <code>googly-23 --profile ./private-b serve --port 8765</code>. Send using <code>googly-23 --profile ./private-a send PEER_ID 127.0.0.1 8765 hello</code>.</li>
+          </ol>
+          <p>Keep profiles private and stop running peers before editing their trust stores. See the <a href="https://github.com/Siddhubn/googly-23#pairing">repository pairing guide</a> for details.</p>
+        </div>
+        <div class="copyable">
+          <div class="code-bar"><p class="block-label">Local tests</p><button class="copy-button" data-copy="test-cmd" type="button">Copy</button></div>
+          <pre><code id="test-cmd">python3 scripts/test_all.py</code></pre>
+        </div>
+        <p>Tests require installed SDK dependencies and permission to bind loopback TCP ports.</p>
+      </div>
+    </section>
+    <section class="section" id="stack" aria-labelledby="stack-heading">
+      <div class="wrap">
+        <div class="section-head"><p class="section-index">04</p><h2 id="stack-heading">Tech stack</h2></div>
+        <div class="card-grid">
+          <article class="card"><h3>Python</h3><p>Asyncio, standard library TLS and cryptography for certificate generation and inspection.</p></article>
+          <article class="card"><h3>TypeScript</h3><p>Node ESM, native TLS and crypto, typed declarations and @peculiar/x509 for certificate generation.</p></article>
+          <article class="card"><h3>Wire protocol</h3><p>Length-prefixed UTF-8 JSON, canonical base64 for binary payloads, TLS 1.3 and explicit certificate pins.</p></article>
+        </div>
+      </div>
+    </section>
+    <section class="section" id="security" aria-labelledby="security-heading">
+      <div class="wrap">
+        <div class="section-head"><p class="section-index">05</p><h2 id="security-heading">Security and trust</h2></div>
+        <div class="prose">
+          <p>Pairing requires independent verification of the full certificate fingerprint on both peers. Grants are local and deny by default. Never share private profile keys or trust an invitation solely because of its display name.</p>
+          <p>The alpha has not undergone an independent security audit. Admission limits, concurrent profile updates and platform-specific key protection need further work. Use controlled local environments while these gates remain open.</p>
+          <p>Read the <a href="https://github.com/Siddhubn/googly-23/blob/HEAD/context/SECURITY.md">security model</a>, <a href="https://github.com/Siddhubn/googly-23/blob/HEAD/context/THREAT_MODEL.md">threat model</a> and <a href="https://github.com/Siddhubn/googly-23/blob/HEAD/SECURITY.md">reporting guidance</a>.</p>
+        </div>
+      </div>
+    </section>
+    <section class="section" id="future" aria-labelledby="future-heading">
+      <div class="wrap">
+        <div class="section-head"><p class="section-index">06</p><h2 id="future-heading">Future scope</h2></div>
+        <div class="prose">
+          <p>Development continues through discovery, session lifecycle, RPC, events, file transfer and security hardening. Local AI, agent coordination, synchronization and optional adapters follow their own verification gates.</p>
+          <p>Track progress in <a href="https://github.com/Siddhubn/googly-23/blob/HEAD/context/STATUS.md">development status</a> and the <a href="https://github.com/Siddhubn/googly-23/blob/HEAD/context/ROADMAP.md">roadmap</a>. Contributions are welcome through the <a href="https://github.com/Siddhubn/googly-23/blob/HEAD/CONTRIBUTING.md">contribution guide</a>.</p>
+        </div>
+      </div>
+    </section>
+  </main>
+  <footer class="site-footer">
+    <div class="wrap"><p>googly-23 · Apache-2.0 · <a href="https://github.com/Siddhubn/googly-23">Repository</a> · <a href="#content">Back to top</a></p></div>
+  </footer>
+  <p class="sr-only" id="copy-status" role="status" aria-live="polite"></p>
+</body>
+</html>

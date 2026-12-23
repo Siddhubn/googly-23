@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+*.egg-info/
+.venv/
+node_modules/
+dist/
+build/
+artifacts/
+
+# Local credentials
+.env
+.env.*
+!.env.example

@@ -1,0 +1,166 @@
+{
+  "version": 1,
+  "scope": "Structural framing vectors; valid samples still require session/authorization state. Negative vectors are rejected for at least the stated condition.",
+  "vectors": [
+    {
+      "name": "json_message",
+      "valid": true,
+      "expected": {
+        "v": 1,
+        "id": "00000000-0000-4000-8000-000000000001",
+        "type": "MESSAGE",
+        "body": {
+          "kind": "json",
+          "data": {
+            "hello": "world",
+            "unicode": "ನಮಸ್ಕಾರ"
+          },
+          "ack": true
+        }
+      },
+      "frame_hex": "000000a17b2276223a312c226964223a2230303030303030302d303030302d343030302d383030302d303030303030303030303031222c2274797065223a224d455353414745222c22626f6479223a7b226b696e64223a226a736f6e222c2264617461223a7b2268656c6c6f223a22776f726c64222c22756e69636f6465223a22e0b2a8e0b2aee0b2b8e0b38de0b295e0b2bee0b2b0227d2c2261636b223a747275657d7d"
+    },
+    {
+      "name": "binary_message",
+      "valid": true,
+      "expected": {
+        "v": 1,
+        "id": "00000000-0000-4000-8000-000000000001",
+        "type": "MESSAGE",
+        "body": {
+          "kind": "binary",
+          "data": "AAEC/w==",
+          "ack": true
+        }
+      },
+      "frame_hex": "0000007a7b2276223a312c226964223a2230303030303030302d303030302d343030302d383030302d303030303030303030303031222c2274797065223a224d455353414745222c22626f6479223a7b226b696e64223a2262696e617279222c2264617461223a22414145432f773d3d222c2261636b223a747275657d7d"
+    },
+    {
+      "name": "hello",
+      "valid": true,
+      "expected": {
+        "v": 1,
+        "id": "00000000-0000-4000-8000-000000000001",
+        "type": "HELLO",
+        "body": {
+          "peer_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "min_version": 1,
+          "max_version": 1,
+          "extensions": {
+            "files": 1
+          },
+          "max_frame": 1048576
+        }
+      },
+      "frame_hex": "000000e57b2276223a312c226964223a2230303030303030302d303030302d343030302d383030302d303030303030303030303031222c2274797065223a2248454c4c4f222c22626f6479223a7b22706565725f6964223a2261616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161222c226d696e5f76657273696f6e223a312c226d61785f76657273696f6e223a312c22657874656e73696f6e73223a7b2266696c6573223a317d2c226d61785f6672616d65223a313034383537367d7d"
+    },
+    {
+      "name": "rpc_request",
+      "valid": true,
+      "expected": {
+        "v": 1,
+        "id": "00000000-0000-4000-8000-000000000001",
+        "type": "RPC_REQUEST",
+        "body": {
+          "method": "calculator.add",
+          "params": {
+            "a": 2,
+            "b": 3
+          },
+          "timeout_ms": 10000,
+          "streaming": false
+        }
+      },
+      "frame_hex": "000000a77b2276223a312c226964223a2230303030303030302d303030302d343030302d383030302d303030303030303030303031222c2274797065223a225250435f52455155455354222c22626f6479223a7b226d6574686f64223a2263616c63756c61746f722e616464222c22706172616d73223a7b2261223a322c2262223a337d2c2274696d656f75745f6d73223a31303030302c2273747265616d696e67223a66616c73657d7d"
+    },
+    {
+      "name": "ack",
+      "valid": true,
+      "expected": {
+        "v": 1,
+        "id": "00000000-0000-4000-8000-000000000001",
+        "type": "ACK",
+        "body": {
+          "status": "accepted"
+        },
+        "reply_to": "00000000-0000-4000-8000-000000000002"
+      },
+      "frame_hex": "0000008f7b2276223a312c226964223a2230303030303030302d303030302d343030302d383030302d303030303030303030303031222c2274797065223a2241434b222c22626f6479223a7b22737461747573223a226163636570746564227d2c227265706c795f746f223a2230303030303030302d303030302d343030302d383030302d303030303030303030303032227d"
+    },
+    {
+      "name": "stream_data",
+      "valid": true,
+      "expected": {
+        "v": 1,
+        "id": "00000000-0000-4000-8000-000000000001",
+        "type": "STREAM_DATA",
+        "body": {
+          "data": "chunk"
+        },
+        "stream": "00000000-0000-4000-8000-000000000003",
+        "seq": 0
+      },
+      "frame_hex": "000000987b2276223a312c226964223a2230303030303030302d303030302d343030302d383030302d303030303030303030303031222c2274797065223a2253545245414d5f44415441222c22626f6479223a7b2264617461223a226368756e6b227d2c2273747265616d223a2230303030303030302d303030302d343030302d383030302d303030303030303030303033222c22736571223a307d"
+    },
+    {
+      "name": "zero_length",
+      "valid": false,
+      "reason": "length",
+      "frame_hex": "00000000"
+    },
+    {
+      "name": "oversize",
+      "valid": false,
+      "reason": "length",
+      "frame_hex": "00100001"
+    },
+    {
+      "name": "truncated",
+      "valid": false,
+      "reason": "truncated",
+      "frame_hex": "000000057b7d"
+    },
+    {
+      "name": "invalid_utf8",
+      "valid": false,
+      "reason": "utf8",
+      "frame_hex": "00000001ff"
+    },
+    {
+      "name": "duplicate_key",
+      "valid": false,
+      "reason": "duplicate",
+      "frame_hex": "0000000d7b2276223a312c2276223a317d"
+    },
+    {
+      "name": "not_object",
+      "valid": false,
+      "reason": "envelope",
+      "frame_hex": "000000025b5d"
+    },
+    {
+      "name": "unknown_version",
+      "valid": false,
+      "reason": "version",
+      "frame_hex": "0000004e7b2276223a322c226964223a2230303030303030302d303030302d343030302d383030302d303030303030303030303031222c2274797065223a224d455353414745222c22626f6479223a7b7d7d"
+    },
+    {
+      "name": "invalid_uuid",
+      "valid": false,
+      "reason": "envelope",
+      "frame_hex": "0000002b7b2276223a312c226964223a2278222c2274797065223a224d455353414745222c22626f6479223a7b7d7d"
+    },
+    {
+      "name": "nonfinite",
+      "valid": false,
+      "reason": "json",
+      "frame_hex": "000000187b2276223a312c22626f6479223a7b226e223a4e614e7d7d"
+    },
+    {
+      "name": "unsafe_integer",
+      "valid": false,
+      "reason": "number",
+      "frame_hex": "000000257b2276223a312c22626f6479223a7b226e223a393030373139393235343734303939327d7d"
+    }
+  ]
+}
