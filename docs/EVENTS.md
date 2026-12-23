@@ -47,3 +47,7 @@ write and on the receiving side before yielding the event.
 The current session layer does not implement heartbeat or reconnect. Recreate
 the subscription after a disconnection. The published registry alphas predate
 this source feature.
+Calling `close()` sends an `UNSUBSCRIBE` frame and waits briefly for the
+publisher's acknowledgement when no event read is active. If a read is active
+or the connection has failed, it closes the socket directly. Both paths
+release the publisher's in-memory subscription.

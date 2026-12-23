@@ -37,6 +37,8 @@ Exact-topic events are available in the current source SDKs. Subscriptions
 use one connection each and have no heartbeat, automatic resubscribe,
 retention or replay. A successful publish write does not prove application
 consumption. Slow or disconnected subscribers can lose events.
+Subscription close attempts a bounded UNSUBSCRIBE acknowledgement when idle;
+concurrent reads and failed connections use socket closure for cleanup.
 The initial API takes a profile directory and explicit endpoint. Python and Node
 profiles must not be modified concurrently by multiple processes. Stop a peer
 before changing its profile with the CLI. Trust-store updates are atomic but

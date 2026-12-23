@@ -176,12 +176,14 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(received["data"],{"order":1})
                 self.assertEqual(received["peer"],a.id)
                 self.assertTrue(await n.cmd(op="unsubscribe",peer=a.id,topic="orders.created"))
+                self.assertFalse(a.subscriptions)
                 async with await a.subscribe(n.id,"orders.created",endpoint=("127.0.0.1",n.port)) as subscription:
                     published=await n.cmd(op="publish",topic="orders.created",value={"order":2})
                     self.assertTrue(published[a.id]["success"])
                     event=await asyncio.wait_for(anext(subscription),3)
                     self.assertEqual(event["data"],{"order":2})
                     self.assertEqual(event["peer"],n.id)
+                self.assertEqual(await n.cmd(op="subscriptionCount"),0)
                 async with await b.subscribe(a.id,"orders.created",endpoint=("127.0.0.1",a.port)) as subscription:
                     self.assertTrue((await a.publish("orders.created",{"order":3}))[b.id]["success"])
                     self.assertEqual((await asyncio.wait_for(anext(subscription),3))["data"],{"order":3})
