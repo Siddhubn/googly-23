@@ -48,6 +48,8 @@ receiver or claim files:1 transfer conformance.
 
 IPv4 DNS-SD encode/decode, opt-in advertisement and lookup are implemented in
 both SDKs. Shared packet vectors and expiry/trust-filter unit tests pass.
+Node `Mesh` now starts and stops DNS-SD in LAN mode and exposes discovery to
+its SDK and CLI; a unit test verifies trusted filtering and endpoint caching.
 Discovery starts only when LAN mode and a private IPv4 bind are explicitly
 configured. No usable private interface was available for end-to-end LAN tests.
 One loopback multicast observation confirmed Python received a Node

@@ -35,6 +35,10 @@ async function main(){
   else if(cmd==="send"){
     const [peer,host,port,text]=args;
     console.log(JSON.stringify(await mesh.send(peer,text,{host,port:Number(port)})));
+  } else if(cmd==="discover"){
+    await mesh.start();
+    try {console.log(JSON.stringify(await mesh.discover({timeoutMs:discoveryTimeout,trustedOnly})));}
+    finally {await mesh.close();}
   } else if(cmd==="serve"){
     mesh.port=Number(args[0]??0); await mesh.start();
     console.log(JSON.stringify({peer_id:mesh.id,host:mesh.host,port:mesh.port}));

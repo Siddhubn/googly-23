@@ -30,6 +30,13 @@ try {
 }
 ```
 
+From a Node installation, the foreground CLI can perform the same bounded
+lookup with an explicitly selected private interface:
+
+```sh
+googly-23 --profile ./profile discover --lan --bind 192.168.1.10 --timeout-ms 2000 --trusted-only
+```
+
 Multicast can be unavailable on guest Wi-Fi, isolated networks and restricted
 interfaces. Manual endpoints remain supported. Current DNS-SD support is IPv4
 only. Real LAN, operating-system and interface-change validation is pending.
