@@ -60,3 +60,12 @@ for await (const {peer, value} of mesh.messages()) {
 
 Keep the peer started while consuming. A receiver queues at most 128 messages;
 the acknowledgement reflects successful admission to that queue.
+
+## Remote errors
+
+Both SDKs expose a stable error `code`, a `retryable` flag and the correlated
+request ID (`request_id` in Python, `requestId` in Node) when a paired peer
+returns a protocol ERROR frame. Retry only if the specific operation is safe
+to repeat; a retryable transport error does not make a side effect idempotent.
+Malformed remote error bodies are rejected as `INVALID_FRAME`. Remote error
+messages are not exposed as application exceptions.

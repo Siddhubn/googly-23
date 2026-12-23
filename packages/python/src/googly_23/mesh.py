@@ -14,9 +14,21 @@ from .discovery import Discovery
 from .wire import encode, read_frame, MAX
 
 class MeshError(Exception):
-    def __init__(self, code):
+    def __init__(self, code, retryable=False, request_id=None):
         super().__init__(code)
         self.code = code
+        self.retryable = retryable
+        self.request_id = request_id
+
+ERROR_CODES = frozenset("INVALID_ARGUMENT INVALID_FRAME UNSUPPORTED_VERSION UNSUPPORTED_OPERATION UNAUTHENTICATED FORBIDDEN NOT_FOUND TIMEOUT CANCELLED BUSY RESOURCE_EXHAUSTED CONFLICT INTEGRITY_FAILED UNAVAILABLE INTERNAL".split())
+
+def remote_error(reply):
+    body = reply["body"]
+    if (set(body) != {"code","message","retryable"} or not isinstance(body["code"],str) or body["code"] not in ERROR_CODES
+            or not isinstance(body["message"],str) or len(body["message"]) > 512
+            or type(body["retryable"]) is not bool):
+        raise MeshError("INVALID_FRAME")
+    return MeshError(body["code"],body["retryable"],reply.get("reply_to"))
 
 TOPIC = re.compile(r"[a-z0-9_-]+(?:\.[a-z0-9_-]+)*\Z")
 EVENT_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\Z")
@@ -402,7 +414,7 @@ class Mesh:
                 if reply.get("reply_to") != f["id"]:
                     raise MeshError("INVALID_FRAME")
                 if reply["type"] == "ERROR":
-                    raise MeshError(reply["body"].get("code","INTERNAL"))
+                    raise remote_error(reply)
                 return reply
             finally:
                 self.active.discard(w)
@@ -505,7 +517,7 @@ class Mesh:
                 if reply.get("reply_to") != request["id"]:
                     raise MeshError("INVALID_FRAME")
                 if reply["type"] == "ERROR":
-                    raise MeshError(reply["body"].get("code","INTERNAL"))
+                    raise remote_error(reply)
                 if reply["type"] != "ACK" or reply["body"] != {"status":"accepted"}:
                     raise MeshError("INVALID_FRAME")
                 return EventSubscription(self,peer,topic,r,w)

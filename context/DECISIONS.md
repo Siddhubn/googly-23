@@ -106,3 +106,11 @@ existing receive API. Concurrent consumers divide messages; there is no
 implicit broadcast. Closing a peer wakes waiting iterators, which drain any
 remaining buffered messages and then finish. No wire change or additional
 queue is introduced.
+
+## ADR-018: Validated remote errors
+
+Both SDKs validate the three required ERROR body fields and known protocol
+codes before constructing a typed MeshError. They preserve retryability and
+the correlated request ID, while leaving the remote message out of exception
+text. Local errors default to nonretryable. The application must still decide
+whether a particular operation is safe to retry.

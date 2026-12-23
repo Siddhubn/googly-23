@@ -195,6 +195,8 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                         await a._exchange(receiver.id,("127.0.0.1",receiver.port),
                             frame("RPC_REQUEST",{"method":"test.slow","params":None,"timeout_ms":50,"streaming":False}),2)
                     self.assertEqual(deadline.exception.code,"TIMEOUT")
+                    self.assertFalse(deadline.exception.retryable)
+                    self.assertIsNotNone(deadline.exception.request_id)
                     pending=[asyncio.create_task(a._exchange(receiver.id,("127.0.0.1",receiver.port),
                         frame("RPC_REQUEST",{"method":"test.slow","params":{"hold":True},"timeout_ms":1200,"streaming":False}),3))
                         for _ in range(8)]
@@ -209,6 +211,8 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                             await a._exchange(receiver.id,("127.0.0.1",receiver.port),
                                 frame("RPC_REQUEST",{"method":"test.slow","params":None,"timeout_ms":1200,"streaming":False}),3)
                         self.assertEqual(busy.exception.code,"BUSY")
+                        self.assertTrue(busy.exception.retryable)
+                        self.assertIsNotNone(busy.exception.request_id)
                     finally:
                         await asyncio.gather(*pending,return_exceptions=True)
                 with self.assertRaises(Exception):
@@ -231,6 +235,10 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(denied_sub["error"],"FORBIDDEN")
                 denied=await n.cmd(op="send",peer=a.id,value="denied",endpoint={"host":"127.0.0.1","port":a.port})
                 self.assertEqual(denied["error"],"FORBIDDEN")
+                detailed=await n.cmd(op="sendDetailed",peer=a.id,value="denied",endpoint={"host":"127.0.0.1","port":a.port})
+                self.assertEqual(detailed["code"],"FORBIDDEN")
+                self.assertFalse(detailed["retryable"])
+                self.assertIsInstance(detailed["requestId"],str)
                 await a.block(b.id)
                 self.assertTrue(a.identity.trust[b.id]["blocked"])
                 with self.assertRaises(Exception):
