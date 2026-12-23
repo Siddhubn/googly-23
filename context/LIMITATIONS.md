@@ -44,6 +44,10 @@ are unverified. Do not deploy on untrusted networks yet.
 P2–P7 features and release gates remain incomplete. PyPI and npm development
 prereleases exist, while current source changes are newer than those packages.
 No independent security audit or performance benchmark has been completed.
+The current source wheel and npm tarball passed local offline installation
+checks with preprovisioned Python system dependencies and a populated npm
+cache. A clean dependency-closed offline bundle, fresh sdist installation and
+all platform artifact gates remain unverified.
 
 ## File manifest primitives
 

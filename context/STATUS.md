@@ -34,7 +34,9 @@ merged through [PR #3](https://github.com/Siddhubn/googly-23/pull/3) at
 - MD-08 partial: Python async and TypeScript ESM SDKs, local profile CLI.
   Remote protocol errors now preserve validated codes, retry flags and
   correlated request IDs in both SDKs. See [error evidence](VERIFICATION_ERRORS_2026-12-23.md).
-- MD-17 partial: local wheel, sdist and npm tarball builds.
+- MD-17 partial: local wheel, sdist and npm tarball builds. A source wheel and
+  npm tarball installed from local artifacts with offline registry access and
+  passed import/CLI smoke checks. See [artifact evidence](VERIFICATION_ARTIFACT_INSTALL_2026-12-23.md).
 
 ## Verification
 See [baseline evidence](VERIFICATION_2026-12-23.md), [DNS-SD evidence](VERIFICATION_DNS_SD_2026-12-23.md) and [file manifest evidence](VERIFICATION_FILES_2026-12-23.md). Shared wire fixtures
