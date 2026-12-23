@@ -21,6 +21,8 @@ MeshError mapping; callers may encounter runtime-specific exceptions there.
 RPC handlers are limited to eight concurrent calls per receiver and observe a
 receiver deadline. Node handlers must honor the supplied AbortSignal for prompt
 resource release; a handler that never settles keeps its slot occupied.
+The same cap and deadline now apply to request/reply handlers. Neither API
+currently supports wire cancellation or automatic safe retry.
 Capabilities can be advertised and listed, with availability and metadata,
 but there is no push update, signed discovery hint, or automatic provider
 health checking. An advertised capability does not make an RPC callable.

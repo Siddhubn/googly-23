@@ -215,6 +215,14 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                         self.assertIsNotNone(busy.exception.request_id)
                     finally:
                         await asyncio.gather(*pending,return_exceptions=True)
+                b.handler=slow
+                for receiver in (b,n):
+                    with self.assertRaises(MeshError) as deadline:
+                        await a._exchange(receiver.id,("127.0.0.1",receiver.port),
+                            frame("REQUEST",{"kind":"json","data":{"slow":True},"timeout_ms":50}),2)
+                    self.assertEqual(deadline.exception.code,"TIMEOUT")
+                    self.assertFalse(deadline.exception.retryable)
+                    self.assertIsNotNone(deadline.exception.request_id)
                 with self.assertRaises(Exception):
                     await a.subscribe(n.id,"orders.*",endpoint=("127.0.0.1",n.port))
                 self.assertEqual(await n.cmd(op="subscribe",peer=a.id,topic="orders.*",

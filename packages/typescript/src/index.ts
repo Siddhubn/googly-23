@@ -104,7 +104,7 @@ export class Mesh {
   private messageWaiters=new Set<()=>void>();
   private closed=true;
   private seen=new Map<string,number>();
-  private handler?: (peer:string,value:Json|Uint8Array)=>Promise<Json|Uint8Array>;
+  private handler?: (peer:string,value:Json|Uint8Array,context:RequestContext)=>Promise<Json|Uint8Array>;
   private rpcHandlers=new Map<string,(peer:string,params:Json,context:RequestContext)=>Promise<Json>>();
   private activeHandlers=0;
   private capabilityMap=new Map<string,Capability>();
@@ -284,8 +284,24 @@ export class Mesh {
       if(f.body.ack) await write(s,frame("ACK",{status:duplicate?"duplicate":"accepted"},{reply_to:f.id}));
     } else {
       if(!this.handler || !Number.isInteger(f.body.timeout_ms) || f.body.timeout_ms<1 || f.body.timeout_ms>120000) throw Error("request");
-      const result=await this.handler(peer,value);
-      if(!s.destroyed) await write(s,frame("RESPONSE",payload(result),{reply_to:f.id}));
+      if(this.activeHandlers>=8){await write(s,frame("ERROR",{code:"BUSY",message:"Handler limit",retryable:true},{reply_to:f.id}));return;}
+      this.activeHandlers++;
+      s.setTimeout(f.body.timeout_ms+5000,()=>s.destroy());
+      const controller=new AbortController();
+      let timer:ReturnType<typeof setTimeout>|undefined;
+      try {
+        const deadline=new Promise<never>((_resolve,reject)=>{
+          timer=setTimeout(()=>{reject(new MeshError("TIMEOUT"));controller.abort();},f.body.timeout_ms);
+        });
+        const running=Promise.resolve().then(()=>this.handler!(peer,value,{requestId:f.id,signal:controller.signal}));
+        void running.then(()=>{this.activeHandlers--;},()=>{this.activeHandlers--;});
+        const result=await Promise.race([running,deadline]);
+        if(!s.destroyed)await write(s,frame("RESPONSE",payload(result),{reply_to:f.id}));
+      } catch(error) {
+        if(error instanceof MeshError && error.code==="TIMEOUT" && !s.destroyed)
+          await write(s,frame("ERROR",{code:"TIMEOUT",message:"Handler deadline",retryable:false},{reply_to:f.id}));
+        else throw error;
+      } finally {if(timer)clearTimeout(timer);}
     }
   }
   receive(){return this.inbox.shift();}
@@ -322,7 +338,7 @@ export class Mesh {
     if(r?.type!=="RPC_RESULT"||Object.keys(r.body).join(",")!=="value")throw new MeshError("INVALID_FRAME");
     return r.body.value;
   }
-  onRequest(handler:(peer:string,value:Json|Uint8Array)=>Promise<Json|Uint8Array>){this.handler=handler;}
+  onRequest(handler:(peer:string,value:Json|Uint8Array,context:RequestContext)=>Promise<Json|Uint8Array>){this.handler=handler;}
   private async exchange(peer:string,endpoint:{host:string;port:number}|undefined,f:Frame,timeoutMs:number){
     if(!this.identity.trust[peer]) throw new MeshError("UNAUTHENTICATED");
     const target=endpoint??this.endpoints.get(peer);if(!target)throw new MeshError("UNAVAILABLE");
