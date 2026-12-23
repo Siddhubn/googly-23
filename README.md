@@ -70,6 +70,9 @@ googly-23 --profile ./private-a send PEER_ID 127.0.0.1 8765 hello
 ```
 
 Stop peers before modifying their profiles. Never share `identity.pem`.
+Use `googly-23 --profile ./private-a block PEER_ID` to deny a paired peer while
+retaining its local record, or `untrust PEER_ID` to remove its certificate and
+grants. Re-pairing requires fingerprint verification again.
 See [security architecture](context/SECURITY.md) and the
 [threat model](context/THREAT_MODEL.md).
 

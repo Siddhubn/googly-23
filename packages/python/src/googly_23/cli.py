@@ -24,6 +24,10 @@ def main():
     grant.add_argument("actions",nargs="*")
     revoke=sub.add_parser("revoke")
     revoke.add_argument("peer")
+    block=sub.add_parser("block")
+    block.add_argument("peer")
+    untrust=sub.add_parser("untrust")
+    untrust.add_argument("peer")
     serve=sub.add_parser("serve")
     serve.add_argument("--port",type=int,default=0)
     serve.add_argument("--host","--bind",dest="host",default="127.0.0.1")
@@ -52,6 +56,10 @@ def main():
             mesh.grant(args.peer,args.actions)
         elif args.command=="revoke":
             await mesh.revoke(args.peer)
+        elif args.command=="block":
+            await mesh.block(args.peer)
+        elif args.command=="untrust":
+            await mesh.untrust(args.peer)
         elif args.command=="send":
             print(json.dumps(await mesh.send(args.peer,args.text,endpoint=(args.host,args.port))))
         elif args.command=="discover":
