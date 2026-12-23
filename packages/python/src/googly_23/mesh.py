@@ -3,6 +3,7 @@ import asyncio
 import base64
 import ssl
 import uuid
+import re
 from collections import OrderedDict
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
@@ -14,6 +15,44 @@ class MeshError(Exception):
     def __init__(self, code):
         super().__init__(code)
         self.code = code
+
+TOPIC = re.compile(r"[a-z0-9_-]+(?:\.[a-z0-9_-]+)*\Z")
+EVENT_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\Z")
+
+class EventSubscription:
+    def __init__(self, mesh, peer, topic, reader, writer):
+        self.mesh, self.peer, self.topic = mesh, peer, topic
+        self.reader, self.writer = reader, writer
+    def __aiter__(self):
+        return self
+    async def __anext__(self):
+        if self.writer.is_closing():
+            raise StopAsyncIteration
+        try:
+            while True:
+                event = await read_frame(self.reader)
+                if event["type"] != "EVENT" or set(event["body"]) != {"topic","event_id","data"} or event["body"]["topic"] != self.topic or not isinstance(event["body"]["event_id"], str) or not EVENT_ID.fullmatch(event["body"]["event_id"]):
+                    raise MeshError("INVALID_FRAME")
+                if not self.mesh._allowed(self.peer, "event.receive:" + self.topic):
+                    raise MeshError("FORBIDDEN")
+                return {"peer": self.peer, **event["body"]}
+        except (EOFError, asyncio.IncompleteReadError):
+            await self.close()
+            raise StopAsyncIteration from None
+        except BaseException:
+            await self.close()
+            raise
+    async def close(self):
+        self.writer.close()
+        try:
+            await self.writer.wait_closed()
+        except Exception:
+            pass
+        self.mesh.active.discard(self.writer)
+    async def __aenter__(self):
+        return self
+    async def __aexit__(self, *_):
+        await self.close()
 
 def frame(kind, body, **extra):
     return dict(v=1, id=str(uuid.uuid4()), type=kind, body=body, **extra)
@@ -58,6 +97,7 @@ class Mesh:
         self.seen = OrderedDict()
         self.endpoints = {}
         self.discovery = None
+        self.subscriptions = {}
     @property
     def id(self):
         return self.identity.id
@@ -128,6 +168,7 @@ class Mesh:
         for w in list(self.active):
             w.close()
         await asyncio.gather(*(w.wait_closed() for w in list(self.active)), return_exceptions=True)
+        self.subscriptions.clear()
     async def __aenter__(self):
         return await self.start()
     async def __aexit__(self, *args):
@@ -167,13 +208,40 @@ class Mesh:
             return
         self.active.add(w)
         try:
-            async with asyncio.timeout(15):
+            async with asyncio.timeout(15) as admission:
                 peer = self._peer(w)
                 async with asyncio.timeout(5):
                     await self._hello(r,w,peer)
                 f = await read_frame(r)
                 kind = f["type"]
                 action = {"MESSAGE":"message.receive","REQUEST":"message.request","CAP_LIST":"capability.list"}.get(kind)
+                if kind == "SUBSCRIBE":
+                    topic = f["body"].get("topic")
+                    if set(f["body"]) != {"topic"} or not isinstance(topic, str) or not TOPIC.fullmatch(topic) or len(topic) > 128 or "reply_to" in f:
+                        raise ValueError("topic")
+                    if not self._allowed(peer, "event.subscribe:" + topic):
+                        await self._write(w,frame("ERROR",dict(code="FORBIDDEN",message="Operation denied",retryable=False),reply_to=f["id"]))
+                        return
+                    if peer in self.subscriptions.get(topic,{}).values():
+                        await self._write(w,frame("ERROR",dict(code="CONFLICT",message="Already subscribed",retryable=False),reply_to=f["id"]))
+                        return
+                    if sum(map(len,self.subscriptions.values())) >= 32:
+                        await self._write(w,frame("ERROR",dict(code="BUSY",message="Subscriber limit",retryable=True),reply_to=f["id"]))
+                        return
+                    self.subscriptions.setdefault(topic,{})[w] = peer
+                    try:
+                        await self._write(w,frame("ACK",{"status":"accepted"},reply_to=f["id"]))
+                        admission.reschedule(None)
+                        while True:
+                            control = await read_frame(r)
+                            if control["type"] != "UNSUBSCRIBE" or control["body"] != {"topic":topic}:
+                                raise MeshError("INVALID_FRAME")
+                            await self._write(w,frame("ACK",{"status":"accepted"},reply_to=control["id"]))
+                            return
+                    finally:
+                        self.subscriptions[topic].pop(w,None)
+                        if not self.subscriptions[topic]:
+                            del self.subscriptions[topic]
                 if kind == "RPC_REQUEST":
                     action = "rpc.invoke:" + str(f["body"].get("method", ""))
                 if not action or not self._allowed(peer,action):
@@ -325,3 +393,55 @@ class Mesh:
         if reply["type"] != "RESPONSE":
             raise MeshError("INVALID_FRAME")
         return unpack(reply["body"])
+
+    async def subscribe(self, peer, topic, *, endpoint=None, timeout=10):
+        """Subscribe to a trusted publisher's exact topic for this connection."""
+        if not isinstance(topic,str) or len(topic)>128 or not TOPIC.fullmatch(topic):
+            raise MeshError("INVALID_ARGUMENT")
+        if not self._allowed(peer,"event.receive:"+topic):
+            raise MeshError("FORBIDDEN")
+        async with asyncio.timeout(timeout):
+            if peer not in self.identity.trust or self.identity.trust[peer]["blocked"]:
+                raise MeshError("UNAUTHENTICATED")
+            host, port = endpoint or self.endpoints[peer]
+            r,w = await asyncio.open_connection(host,port,ssl=self._context(False),server_hostname="googly-23",ssl_handshake_timeout=5)
+            self.active.add(w)
+            try:
+                self._peer(w,peer)
+                await self._hello(r,w,peer)
+                request = frame("SUBSCRIBE",{"topic":topic})
+                await self._write(w,request)
+                reply = await read_frame(r)
+                if reply.get("reply_to") != request["id"]:
+                    raise MeshError("INVALID_FRAME")
+                if reply["type"] == "ERROR":
+                    raise MeshError(reply["body"].get("code","INTERNAL"))
+                if reply["type"] != "ACK" or reply["body"] != {"status":"accepted"}:
+                    raise MeshError("INVALID_FRAME")
+                return EventSubscription(self,peer,topic,r,w)
+            except BaseException:
+                self.active.discard(w)
+                w.close()
+                raise
+
+    async def publish(self, topic, data, *, timeout=10):
+        """Send a best-effort event to active authorized subscribers."""
+        if not isinstance(topic,str) or len(topic)>128 or not TOPIC.fullmatch(topic):
+            raise MeshError("INVALID_ARGUMENT")
+        event = frame("EVENT",{"topic":topic,"event_id":str(uuid.uuid4()),"data":data})
+        encode(event)
+        subscribers = list(self.subscriptions.get(topic,{}).items())
+        limit = asyncio.Semaphore(8)
+        async def deliver(writer, peer):
+            async with limit:
+                if not self._allowed(peer,"event.subscribe:"+topic):
+                    writer.close()
+                    return peer, {"success":False,"error":"FORBIDDEN"}
+                try:
+                    async with asyncio.timeout(timeout):
+                        await self._write(writer,event)
+                    return peer, {"success":True}
+                except Exception:
+                    writer.close()
+                    return peer, {"success":False,"error":"UNAVAILABLE"}
+        return dict(await asyncio.gather(*(deliver(writer,peer) for writer,peer in subscribers)))

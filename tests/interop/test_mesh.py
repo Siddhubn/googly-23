@@ -9,7 +9,8 @@ from googly_23 import Mesh
 from googly_23.wire import decode
 
 ROOT = Path(__file__).resolve().parents[2]
-GRANTS = ["message.receive", "message.request", "capability.list", "rpc.invoke:test.echo"]
+GRANTS = ["message.receive", "message.request", "capability.list", "rpc.invoke:test.echo",
+          "event.subscribe:orders.created", "event.receive:orders.created"]
 
 class Node:
     async def start(self, path):
@@ -111,11 +112,47 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                     await a.broadcast("duplicate",[b.id,b.id])
                 rejected=await n.cmd(op="broadcast",value="duplicate",peers=[a.id,a.id])
                 self.assertEqual(rejected["error"],"INVALID_ARGUMENT")
+                # An exact-topic subscription remains open across multiple event frames.
+                self.assertTrue(await n.cmd(op="subscribe",peer=a.id,topic="orders.created",
+                                            endpoint={"host":"127.0.0.1","port":a.port}))
+                published=await a.publish("orders.created",{"order":1})
+                self.assertTrue(published[n.id]["success"])
+                received=await n.cmd(op="eventNext",peer=a.id,topic="orders.created")
+                self.assertEqual(received["data"],{"order":1})
+                self.assertEqual(received["peer"],a.id)
+                self.assertTrue(await n.cmd(op="unsubscribe",peer=a.id,topic="orders.created"))
+                async with await a.subscribe(n.id,"orders.created",endpoint=("127.0.0.1",n.port)) as subscription:
+                    published=await n.cmd(op="publish",topic="orders.created",value={"order":2})
+                    self.assertTrue(published[a.id]["success"])
+                    event=await asyncio.wait_for(anext(subscription),3)
+                    self.assertEqual(event["data"],{"order":2})
+                    self.assertEqual(event["peer"],n.id)
+                async with await b.subscribe(a.id,"orders.created",endpoint=("127.0.0.1",a.port)) as subscription:
+                    self.assertTrue((await a.publish("orders.created",{"order":3}))[b.id]["success"])
+                    self.assertEqual((await asyncio.wait_for(anext(subscription),3))["data"],{"order":3})
+                self.assertTrue(await m.cmd(op="subscribe",peer=n.id,topic="orders.created",
+                                            endpoint={"host":"127.0.0.1","port":n.port}))
+                self.assertTrue((await n.cmd(op="publish",topic="orders.created",value={"order":4}))[m.id]["success"])
+                self.assertEqual((await m.cmd(op="eventNext",peer=n.id,topic="orders.created"))["data"],{"order":4})
+                self.assertTrue(await m.cmd(op="unsubscribe",peer=n.id,topic="orders.created"))
+                with self.assertRaises(Exception):
+                    await a.subscribe(n.id,"orders.*",endpoint=("127.0.0.1",n.port))
+                self.assertEqual(await n.cmd(op="subscribe",peer=a.id,topic="orders.*",
+                                             endpoint={"host":"127.0.0.1","port":a.port}),
+                                 {"error":"INVALID_ARGUMENT"})
                 with self.assertRaises(Exception):
                     await a.send(n.id,"wrong endpoint",endpoint=("127.0.0.1",b.port),timeout=3)
                 with self.assertRaises(ValueError):
                     a.pair(n.info["invite"],verified_fingerprint="0"*64)
+                self.assertTrue(await n.cmd(op="subscribe",peer=a.id,topic="orders.created",
+                                            endpoint={"host":"127.0.0.1","port":a.port}))
                 a.grant(n.id,[])
+                self.assertEqual((await a.publish("orders.created",{"order":"denied"}))[n.id],
+                                 {"success":False,"error":"FORBIDDEN"})
+                self.assertIsNone(await n.cmd(op="eventNext",peer=a.id,topic="orders.created"))
+                denied_sub=await n.cmd(op="subscribe",peer=a.id,topic="orders.created",
+                                       endpoint={"host":"127.0.0.1","port":a.port})
+                self.assertEqual(denied_sub["error"],"FORBIDDEN")
                 denied=await n.cmd(op="send",peer=a.id,value="denied",endpoint={"host":"127.0.0.1","port":a.port})
                 self.assertEqual(denied["error"],"FORBIDDEN")
                 await a.revoke(n.id)

@@ -4,6 +4,7 @@ const mesh=await Mesh.create({directory:process.argv[2]});
 mesh.onRequest(async (_peer,v)=>v);
 mesh.registerRpc('test.echo',async (_peer,v)=>v);
 await mesh.start();
+const subscriptions=new Map();
 console.log(JSON.stringify({id:mesh.id,port:mesh.port,invite:mesh.exportInvitation()}));
 for await (const line of readline.createInterface({input:process.stdin})) {
   try {
@@ -16,6 +17,10 @@ for await (const line of readline.createInterface({input:process.stdin})) {
     else if(c.op==='capabilities') result=await mesh.capabilities(c.peer,c.endpoint);
     else if(c.op==='invoke') result=await mesh.invoke(c.peer,c.method,c.value,c.endpoint);
     else if(c.op==='receive') result=mesh.receive()??null;
+    else if(c.op==='subscribe') {const subscription=await mesh.subscribe(c.peer,c.topic,c.endpoint);subscriptions.set(c.peer+':'+c.topic,subscription);result=true;}
+    else if(c.op==='eventNext') {const event=await subscriptions.get(c.peer+':'+c.topic).next();result=event.value??null;}
+    else if(c.op==='unsubscribe') {await subscriptions.get(c.peer+':'+c.topic).close();subscriptions.delete(c.peer+':'+c.topic);result=true;}
+    else if(c.op==='publish') result=await mesh.publish(c.topic,c.value);
     else if(c.op==='revoke') {await mesh.revoke(c.peer); result=true;}
     else if(c.op==='close') {await mesh.close(); console.log('true');break;}
     console.log(JSON.stringify(result??null));

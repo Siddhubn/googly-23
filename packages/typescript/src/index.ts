@@ -10,6 +10,8 @@ export type { FileManifest, FileEntry, DirectoryEntry } from "./files.js";
 export type { Invitation } from "./identity.js";
 export type Json = null|boolean|number|string|Json[]|{[key:string]:Json};
 export class MeshError extends Error {constructor(public code:string){super(code);}}
+const topicName=/^[a-z0-9_-]+(?:\.[a-z0-9_-]+)*$/;
+const eventId=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 function frame(type:string,body:Record<string,any>,extra:Partial<Frame>={}):Frame {
   return {v:1,id:randomUUID(),type,body,...extra};
 }
@@ -41,6 +43,31 @@ class Reader {
 function write(s:tls.TLSSocket,f:Frame):Promise<void>{
   return new Promise((resolve,reject)=>s.write(encode(f),e=>e?reject(e):resolve()));
 }
+export class EventSubscription implements AsyncIterableIterator<{peer:string;topic:string;event_id:string;data:Json}> {
+  constructor(private mesh:Mesh,private peer:string,private topic:string,private socket:tls.TLSSocket,private reader:Reader){}
+  [Symbol.asyncIterator](){return this;}
+  async next():Promise<IteratorResult<{peer:string;topic:string;event_id:string;data:Json}>>{
+    if(this.socket.destroyed) return {done:true,value:undefined};
+    let event:Frame;
+    try {event=await this.reader.read();} catch(error) {
+      await this.close();
+      if(error instanceof Error && error.message==="EOF")return {done:true,value:undefined};
+      throw new MeshError("INVALID_FRAME");
+    }
+    if(event.type!=="EVENT" || Object.keys(event.body).sort().join(",")!=="data,event_id,topic" ||
+       event.body.topic!==this.topic || typeof event.body.event_id!=="string" || !eventId.test(event.body.event_id)) {
+      await this.close();throw new MeshError("INVALID_FRAME");
+    }
+    if(!this.mesh.allowed(this.peer,"event.receive:"+this.topic)){
+      await this.close();throw new MeshError("FORBIDDEN");
+    }
+    return {done:false,value:{peer:this.peer,...event.body} as {peer:string;topic:string;event_id:string;data:Json}};
+  }
+  async close(){this.socket.destroy();}
+  async return():Promise<IteratorResult<{peer:string;topic:string;event_id:string;data:Json}>>{
+    await this.close();return {done:true,value:undefined};
+  }
+}
 export class Mesh {
   private server?:tls.Server;
   private discovery?:Discovery;
@@ -52,6 +79,7 @@ export class Mesh {
   private handler?: (peer:string,value:Json|Uint8Array)=>Promise<Json|Uint8Array>;
   private rpcHandlers=new Map<string,(peer:string,params:Json)=>Promise<Json>>();
   private capabilityMap=new Map<string,{name:string;version:string;description:string;streaming:boolean;available:boolean}>();
+  private subscriptions=new Map<string,Map<tls.TLSSocket,string>>();
   private constructor(private identity:Identity,public host:string,public port:number,lan:boolean){this.lan=lan;}
   static async create(opts:{directory:string;host?:string;port?:number;lan?:boolean}):Promise<Mesh>{
     const host=opts.host??"127.0.0.1";
@@ -95,7 +123,9 @@ export class Mesh {
     for(const s of this.sockets) s.destroy();
     const server=this.server; this.server=undefined;
     if(server) await new Promise<void>(resolve=>server.close(()=>resolve()));
+    this.subscriptions.clear();
   }
+  allowed(peer:string,action:string){const trust=this.identity.trust[peer];return !!trust && !trust.blocked && trust.grants.includes(action);}
   private peer(s:tls.TLSSocket,expected?:string){
     if(!s.authorized || s.alpnProtocol!=="googly-23/1") throw new MeshError("UNAUTHENTICATED");
     const raw=s.getPeerCertificate().raw;
@@ -119,6 +149,29 @@ export class Mesh {
   private async accept(s:tls.TLSSocket){
     const peer=this.peer(s),r=new Reader(s); await this.hello(r,s,peer);
     const f=await r.read(),action=f.type==="MESSAGE"?"message.receive":f.type==="REQUEST"?"message.request":f.type==="CAP_LIST"?"capability.list":f.type==="RPC_REQUEST"?"rpc.invoke:"+String(f.body.method??""):"";
+    if(f.type==="SUBSCRIBE"){
+      const topic=f.body.topic;
+      if(Object.keys(f.body).join(",")!=="topic" || typeof topic!=="string" || topic.length>128 || !topicName.test(topic) || f.reply_to)throw Error("topic");
+      if(!this.allowed(peer,"event.subscribe:"+topic)){
+        await write(s,frame("ERROR",{code:"FORBIDDEN",message:"Operation denied",retryable:false},{reply_to:f.id}));return;
+      }
+      if([...(this.subscriptions.get(topic)?.values()??[])].includes(peer)){
+        await write(s,frame("ERROR",{code:"CONFLICT",message:"Already subscribed",retryable:false},{reply_to:f.id}));return;
+      }
+      if([...this.subscriptions.values()].reduce((n,group)=>n+group.size,0)>=32){
+        await write(s,frame("ERROR",{code:"BUSY",message:"Subscriber limit",retryable:true},{reply_to:f.id}));return;
+      }
+      const group=this.subscriptions.get(topic)??new Map<tls.TLSSocket,string>();
+      group.set(s,peer);this.subscriptions.set(topic,group);
+      try {
+        await write(s,frame("ACK",{status:"accepted"},{reply_to:f.id}));
+        s.setTimeout(0);
+        const control=await r.read();
+        if(control.type!=="UNSUBSCRIBE" || Object.keys(control.body).join(",")!=="topic" || control.body.topic!==topic)throw Error("unsubscribe");
+        await write(s,frame("ACK",{status:"accepted"},{reply_to:control.id}));
+      } finally {group.delete(s);if(!group.size)this.subscriptions.delete(topic);}
+      return;
+    }
     if(!action || !this.identity.trust[peer]?.grants.includes(action)){
       await write(s,frame("ERROR",{code:"FORBIDDEN",message:"Operation denied",retryable:false},{reply_to:f.id}));return;
     }
@@ -224,5 +277,48 @@ export class Mesh {
     const reply=await this.exchange(peer,endpoint,frame("REQUEST",{...payload(value),timeout_ms:timeoutMs}),timeoutMs);
     if(reply?.type!=="RESPONSE") throw new MeshError("INVALID_FRAME");
     return unpack(reply.body);
+  }
+  async subscribe(peer:string,topic:string,endpoint?:{host:string;port:number},timeoutMs=10000):Promise<EventSubscription>{
+    if(typeof topic!=="string" || topic.length>128 || !topicName.test(topic))throw new MeshError("INVALID_ARGUMENT");
+    if(!this.allowed(peer,"event.receive:"+topic))throw new MeshError("FORBIDDEN");
+    if(!this.identity.trust[peer] || this.identity.trust[peer].blocked)throw new MeshError("UNAUTHENTICATED");
+    const target=endpoint??this.endpoints.get(peer);if(!target)throw new MeshError("UNAVAILABLE");
+    const s=tls.connect({...this.options(),...target,servername:undefined,checkServerIdentity:()=>undefined});
+    this.sockets.add(s);
+    s.once("close",()=>this.sockets.delete(s));
+    s.on("error",()=>{});
+    const timer=setTimeout(()=>s.destroy(Error("timeout")),timeoutMs);
+    try {
+      await new Promise<void>((resolve,reject)=>{s.once("secureConnect",resolve);s.once("error",reject);});
+      this.peer(s,peer);const r=new Reader(s);await this.hello(r,s,peer);
+      const f=frame("SUBSCRIBE",{topic});await write(s,f);
+      const reply=await r.read();
+      if(reply.reply_to!==f.id)throw new MeshError("INVALID_FRAME");
+      if(reply.type==="ERROR")throw new MeshError(reply.body.code);
+      if(reply.type!=="ACK" || reply.body.status!=="accepted")throw new MeshError("INVALID_FRAME");
+      return new EventSubscription(this,peer,topic,s,r);
+    } catch(error) {s.destroy();throw error;} finally {clearTimeout(timer);}
+  }
+  async publish(topic:string,data:Json,timeoutMs=10000){
+    if(typeof topic!=="string" || topic.length>128 || !topicName.test(topic))throw new MeshError("INVALID_ARGUMENT");
+    const event=frame("EVENT",{topic,event_id:randomUUID(),data});encode(event);
+    const outcomes:Record<string,{success:boolean;error?:string}>=Object.create(null);
+    const subscribers=[...(this.subscriptions.get(topic)??new Map())];let next=0;
+    const worker=async()=>{
+      while(next<subscribers.length){
+        const [socket,peer]=subscribers[next++];
+        if(!this.allowed(peer,"event.subscribe:"+topic)){outcomes[peer]={success:false,error:"FORBIDDEN"};socket.destroy();continue;}
+        try {
+          await new Promise<void>((resolve,reject)=>{
+            const timer=setTimeout(()=>reject(Error("timeout")),timeoutMs);
+            write(socket,event).then(()=>{clearTimeout(timer);resolve();},error=>{clearTimeout(timer);reject(error);});
+          });
+          outcomes[peer]={success:true};
+        }
+        catch {outcomes[peer]={success:false,error:"UNAVAILABLE"};socket.destroy();}
+      }
+    };
+    await Promise.all(Array.from({length:Math.min(8,subscribers.length)},()=>worker()));
+    return outcomes;
   }
 }
