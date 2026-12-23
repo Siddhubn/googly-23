@@ -17,6 +17,10 @@ persistent sessions, heartbeat, robust connection/handshake admission limits,
 complete error mapping, cancellation and full CLI conformance remain open.
 Broadcast is a bounded set of individual sends. Delivery can succeed for some
 peers and fail for others. It has no group transaction or durable queue.
+Exact-topic events are available in the current source SDKs. Subscriptions
+use one connection each and have no heartbeat, automatic resubscribe,
+retention or replay. A successful publish write does not prove application
+consumption. Slow or disconnected subscribers can lose events.
 The initial API takes a profile directory and explicit endpoint. Python and Node
 profiles must not be modified concurrently by multiple processes. Stop a peer
 before changing its profile with the CLI. Trust-store updates are atomic but

@@ -54,3 +54,13 @@ special files are rejected. The initial single-page manifest is capped at
 primitives. It does not authorize or claim transfer behavior. Resumable
 protocol handling remains gated on persistent session, receiver staging,
 quotas and commit validation.
+
+## ADR-013: Exact-topic event subscriptions
+
+The first MD-04 slice opens one authenticated TLS connection per subscription.
+The publisher grants `event.subscribe:<topic>` and the subscriber grants
+`event.receive:<topic>`. The publisher accepts at most 32 subscriptions and
+sends events with up to eight concurrent writes. It rechecks grants before
+each write; the receiver rechecks before yielding. This uses existing v1
+SUBSCRIBE, ACK, EVENT and UNSUBSCRIBE frames. No protocol version change.
+Retention, replay, reconnection and heartbeat remain separate session work.

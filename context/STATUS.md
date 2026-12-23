@@ -25,6 +25,9 @@ merged through [PR #3](https://github.com/Siddhubn/googly-23/pull/3) at
 - MD-03 partial: JSON/binary messages, ACK, bounded inbox, in-memory dedup,
   request/reply with registered handler, and bounded per-peer broadcast fanout
   in both SDKs. See [broadcast evidence](VERIFICATION_BROADCAST_2026-12-23.md).
+- MD-04 partial: exact-topic subscriptions and best-effort event delivery over
+  mutual TLS in both SDKs. Four language pairings, denial and grant removal
+  passed locally. See [event evidence](VERIFICATION_EVENTS_2026-12-23.md).
 - MD-08 partial: Python async and TypeScript ESM SDKs, local profile CLI.
 - MD-17 partial: local wheel, sdist and npm tarball builds.
 
@@ -42,14 +45,14 @@ See [plain-language video evidence](VERIFICATION_PLAIN_LANGUAGE_VIDEO_2026-12-23
 - Complete P1 session lifecycle, bounded admission, configuration, CLI and
   security tests. See [limitations](LIMITATIONS.md) and ADR-010 in
   [decisions](DECISIONS.md).
-- P2 events and file transfer remain pending. RPC/capabilities and MD-06 manifests are partial. P3 hardening and MD-09 remain pending.
+- P2 event lifecycle and file transfer remain pending. RPC/capabilities and MD-06 manifests are partial. P3 hardening and MD-09 remain pending.
 - P4–P6 optional MD-10–16 and MD-18 remain pending. P7 release gates and P8
   stable release gates and subsequent release approvals remain pending.
 
 ## Next actions
 1. Test DNS-SD on a real private IPv4 LAN and across OS interfaces.
 2. Implement persistent sessions, bounded handshake admission and reconnect lifecycle.
-3. Implement events/pub-sub and complete file transfer after the session layer, with cross-language security tests.
+3. Complete the event session lifecycle and file transfer after the session layer, with cross-language security tests.
 
 ## Public distribution
 
