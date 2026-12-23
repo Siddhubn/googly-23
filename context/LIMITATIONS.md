@@ -25,6 +25,19 @@ P2–P7 features and release gates remain unimplemented. The package names are
 provisional and registry ownership/availability has not been checked. No
 independent security audit or performance benchmark has been completed.
 
+## File manifest primitives
+
+Both SDKs expose deterministic, bounded v1 file-manifest creation and
+validation. They reject unsafe relative paths, links and special files, record
+per-chunk and whole-file SHA-256 values, and share an RFC 8785-compatible
+canonicalization fixture. This is a preparation slice only. No remote offer,
+explicit acceptance, transfer, resume journal, quota reservation, secure
+staging, atomic destination commit, cancellation or progress API is present.
+The bounded manifest has a 512 KiB canonical JSON limit and 4096 entries.
+Filesystem race resistance against a concurrent local attacker and Windows or
+macOS filesystem behavior are not yet proven. Do not use this module as a file
+receiver or claim files:1 transfer conformance.
+
 ## DNS-SD discovery slice
 
 IPv4 DNS-SD encode/decode, opt-in advertisement and lookup are implemented in

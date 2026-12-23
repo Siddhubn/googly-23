@@ -38,3 +38,16 @@ authorization. Require an explicit private-interface bind and match the
 advertised IPv4 address to the packet source before caching. TTL is capped at
 30 seconds and the in-memory cache at 256 peers. IPv6 discovery is deferred
 until both implementations have conformance and real-network evidence.
+
+## ADR-012: Bounded v1 file manifest primitives
+
+The Python and TypeScript SDKs share a restricted RFC 8785-compatible manifest
+domain containing strings, arrays, objects and safe integers. File data is
+hashed in 65,536-byte chunks and as a whole. Relative POSIX paths are required,
+with NFC normalization, control/path traversal rejection, reserved Windows
+component rejection, and case-insensitive collision checks. Symlinks and
+special files are rejected. The initial single-page manifest is capped at
+512 KiB and 4096 entries. This decision only defines local manifest
+primitives. It does not authorize or claim transfer behavior. Resumable
+protocol handling remains gated on persistent session, receiver staging,
+quotas and commit validation.
