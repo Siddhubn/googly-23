@@ -10,6 +10,7 @@ for await (const line of readline.createInterface({input:process.stdin})) {
     const c=JSON.parse(line); let result;
     if(c.op==='pair') result=await mesh.pair(c.invite,{verifiedFingerprint:c.invite.cert_sha256,grants:c.grants});
     else if(c.op==='send') result=await mesh.send(c.peer,c.value,c.endpoint);
+    else if(c.op==='broadcast') result=await mesh.broadcast(c.value,c.peers,{endpoints:c.endpoints});
     else if(c.op==='binary') {const v=await mesh.request(c.peer,Buffer.from(c.value,'base64'),c.endpoint);result=Buffer.from(v).toString('base64');}
     else if(c.op==='request') result=await mesh.request(c.peer,c.value,c.endpoint);
     else if(c.op==='capabilities') result=await mesh.capabilities(c.peer,c.endpoint);

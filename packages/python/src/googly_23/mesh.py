@@ -295,6 +295,31 @@ class Mesh:
         if reply["type"] != "ACK":
             raise MeshError("INVALID_FRAME")
         return reply["body"]
+    async def broadcast(self, value, peers=None, *, endpoints=None, ack=True, timeout=10):
+        """Fan out a message to at most 32 peers and report each outcome."""
+        if isinstance(peers, (str, bytes)):
+            raise MeshError("INVALID_ARGUMENT")
+        selected = list(peers) if peers is not None else [
+            peer for peer, trust in self.identity.trust.items() if not trust["blocked"]
+        ]
+        if (len(selected) > 32 or any(not isinstance(peer, str) for peer in selected)
+                or len(selected) != len(set(selected))):
+            raise MeshError("INVALID_ARGUMENT")
+        destinations = endpoints or {}
+        if not isinstance(destinations, dict):
+            raise MeshError("INVALID_ARGUMENT")
+        limit = asyncio.Semaphore(8)
+        async def deliver(peer):
+            async with limit:
+                try:
+                    if peer not in self.identity.trust or self.identity.trust[peer]["blocked"]:
+                        raise MeshError("UNAUTHENTICATED")
+                    result = await self.send(peer, value, endpoint=destinations.get(peer), ack=ack, timeout=timeout)
+                    return {"success": True, "result": result}
+                except Exception as exc:
+                    return {"success": False, "error": exc.code if isinstance(exc, MeshError) else "UNAVAILABLE"}
+        results = await asyncio.gather(*(deliver(peer) for peer in selected))
+        return dict(zip(selected, results))
     async def request(self, peer, value, *, endpoint=None, timeout=10):
         reply = await self._exchange(peer,endpoint,frame("REQUEST",dict(**payload(value),timeout_ms=min(120000,max(1,int(timeout*1000))))),timeout)
         if reply["type"] != "RESPONSE":

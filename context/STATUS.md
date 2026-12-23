@@ -23,7 +23,8 @@ merged through [PR #3](https://github.com/Siddhubn/googly-23/pull/3) at
 - MD-06 partial: deterministic bounded manifest creation and validation in both SDKs, with a shared canonicalization fixture and unsafe path/link rejection. Transfer protocol, staging, acceptance, resume and commit are not implemented.
 - 13 local source capabilities are exercised in matching Python and Node quickstarts. The numbered demos cover local identities/invitations/pairing/grants, mutual TLS, JSON/binary messaging and receipt, request/reply, authenticated capability listing, registered RPC, and local manifest hashing. This does not imply LAN testing or file transfer.
 - MD-03 partial: JSON/binary messages, ACK, bounded inbox, in-memory dedup,
-  request/reply with registered handler.
+  request/reply with registered handler, and bounded per-peer broadcast fanout
+  in both SDKs. See [broadcast evidence](VERIFICATION_BROADCAST_2026-12-23.md).
 - MD-08 partial: Python async and TypeScript ESM SDKs, local profile CLI.
 - MD-17 partial: local wheel, sdist and npm tarball builds.
 

@@ -200,6 +200,26 @@ export class Mesh {
     if(reply && reply.type!=="ACK") throw new MeshError("INVALID_FRAME");
     return reply?.body as {status:"accepted"|"duplicate"}|undefined;
   }
+  async broadcast(value:Json|Uint8Array,peers?:string[],opts:{endpoints?:Record<string,{host:string;port:number}>;ack?:boolean;timeoutMs?:number}={}){
+    const selected=peers??Object.entries(this.identity.trust).filter(([,trust])=>!trust.blocked).map(([peer])=>peer);
+    if(!Array.isArray(selected) || selected.length>32 || selected.some(peer=>typeof peer!=="string") || new Set(selected).size!==selected.length) throw new MeshError("INVALID_ARGUMENT");
+    const outcomes:Record<string,{success:boolean;result?:{status:"accepted"|"duplicate"}|null;error?:string}>=Object.create(null);
+    let next=0;
+    const worker=async()=>{
+      while(next<selected.length){
+        const peer=selected[next++];
+        try {
+          if(!this.identity.trust[peer] || this.identity.trust[peer].blocked) throw new MeshError("UNAUTHENTICATED");
+          const result=await this.send(peer,value,opts.endpoints?.[peer],{ack:opts.ack,timeoutMs:opts.timeoutMs});
+          outcomes[peer]={success:true,result:result??null};
+        } catch(error) {
+          outcomes[peer]={success:false,error:error instanceof MeshError?error.code:"UNAVAILABLE"};
+        }
+      }
+    };
+    await Promise.all(Array.from({length:Math.min(8,selected.length)},()=>worker()));
+    return outcomes;
+  }
   async request(peer:string,value:Json|Uint8Array,endpoint:{host:string;port:number}|undefined=undefined,timeoutMs=10000){
     const reply=await this.exchange(peer,endpoint,frame("REQUEST",{...payload(value),timeout_ms:timeoutMs}),timeoutMs);
     if(reply?.type!=="RESPONSE") throw new MeshError("INVALID_FRAME");
