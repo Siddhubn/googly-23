@@ -477,6 +477,16 @@ dd code {
   background: var(--bg);
 }
 
+.demo-video video {
+  display: block;
+  width: min(100%, 960px);
+  height: auto;
+  margin: 1.25rem 0;
+  border: 1px solid var(--line, #34363b);
+  border-radius: 0.75rem;
+  background: #08090b;
+}
+
 .code-bar {
   display: flex;
   align-items: center;

@@ -75,6 +75,9 @@ See [security architecture](context/SECURITY.md) and the
 
 ## SDKs and documentation
 
+- [Try the 13-feature local quickstart](docs/GETTING_STARTED.md) using either Python or Node.
+- [Watch the 29-second source feature tour](docs/demo.mp4).
+- [Optional video-generation prompt](docs/VIDEO_GENERATION_PROMPT.md) for a narrated version.
 - [Python API contract](context/SDK_PYTHON.md) and [Python package](packages/python/README.md)
 - [TypeScript API contract](context/SDK_TYPESCRIPT.md) and [TypeScript package](packages/typescript/README.md)
 - [LAN discovery](docs/DISCOVERY.md)

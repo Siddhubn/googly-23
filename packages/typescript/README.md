@@ -4,6 +4,10 @@ invitation pairing, manual endpoints, message acknowledgements and request/reply
 See the repository for current security limitations and interoperability tests.
 No external services are contacted by the runtime.
 
+From the repository root, build the package and run the verified 13-feature
+local demonstration with `node examples/quickstart.mjs`. Full instructions and
+security caveats are in [`docs/GETTING_STARTED.md`](../../docs/GETTING_STARTED.md).
+
 ```js
 import { Mesh } from "googly-23";
 const mesh = await Mesh.create({ directory: "./private-profile" });

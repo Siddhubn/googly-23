@@ -15,6 +15,7 @@ Current change: file-manifest primitives were merged to `main` through
 - MD-02 partial: opt-in IPv4 DNS-SD announcement/lookup, private-source validation, bounded peer cache, TTL and trusted-only filtering. Real LAN verification pending.
 - MD-05 partial: registered non-streaming RPC and capability listing with per-method grants. Schema validation, cancellation and streaming remain pending.
 - MD-06 partial: deterministic bounded manifest creation and validation in both SDKs, with a shared canonicalization fixture and unsafe path/link rejection. Transfer protocol, staging, acceptance, resume and commit are not implemented.
+- 13 local source capabilities are exercised in matching Python and Node quickstarts. The numbered demos cover local identities/invitations/pairing/grants, mutual TLS, JSON/binary messaging and receipt, request/reply, authenticated capability listing, registered RPC, and local manifest hashing. This does not imply LAN testing or file transfer.
 - MD-03 partial: JSON/binary messages, ACK, bounded inbox, in-memory dedup,
   request/reply with registered handler.
 - MD-08 partial: Python async and TypeScript ESM SDKs, local profile CLI.
@@ -22,8 +23,8 @@ Current change: file-manifest primitives were merged to `main` through
 
 ## Verification
 See [baseline evidence](VERIFICATION_2026-12-23.md), [DNS-SD evidence](VERIFICATION_DNS_SD_2026-12-23.md) and [file manifest evidence](VERIFICATION_FILES_2026-12-23.md). Shared wire fixtures
-and four language-direction loopback exchanges passed. P0/P1 exit gates remain
-open. No release readiness claim.
+and four language-direction loopback exchanges passed. The full test runner now
+executes both numbered quickstarts. See [showcase evidence](VERIFICATION_SHOWCASE_2026-12-23.md). P0/P1 exit gates remain open. No release readiness claim.
 
 ## Remaining
 - MD-02 discovery, peer lifecycle, network interface handling and real LAN tests.
