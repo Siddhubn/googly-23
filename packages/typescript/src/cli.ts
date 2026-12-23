@@ -9,11 +9,22 @@ async function main(){
   let directory=process.env.GOOGLY_23_PROFILE??join(homedir(),".local/share/googly-23/default");
   if(args[0]==="--profile"){args.shift();directory=args.shift()??"";}
   const cmd=args.shift();
+  let lan=false,host="127.0.0.1",servePort=0,discoveryTimeout=1000,trustedOnly=false;
+  if(cmd==="serve"||cmd==="discover"){
+    for(let i=args.length-1;i>=0;i--){
+      if(args[i]==="--lan"){lan=true;args.splice(i,1);}
+      else if(args[i]==="--bind"){host=args[i+1]??"";args.splice(i,2);}
+      else if(args[i]==="--port"){servePort=Number(args[i+1]);args.splice(i,2);}
+      else if(args[i]==="--timeout-ms"){discoveryTimeout=Number(args[i+1]);args.splice(i,2);}
+      else if(args[i]==="--trusted-only"){trustedOnly=true;args.splice(i,1);}
+    }
+    if(cmd==="serve" && args.length)servePort=Number(args.shift());
+  }
   if(!cmd || cmd==="--help"){
-    console.log("googly-23 [--profile directory] init|invite|doctor|pair file fingerprint [grants...]|grant peer [actions...]|revoke peer|serve [port]|send peer host port text");return;
+    console.log("googly-23 [--profile directory] init|invite|doctor|pair file fingerprint [grants...]|grant peer [actions...]|revoke peer|serve [--lan --bind private-ip --port n]|discover [--lan --bind private-ip]|send peer host port text");return;
   }
   if(!directory) throw Error("profile required");
-  const mesh=await Mesh.create({directory});
+  const mesh=await Mesh.create({directory,lan,host});
   if(cmd==="init" || cmd==="invite") console.log(JSON.stringify(mesh.exportInvitation()));
   else if(cmd==="doctor") console.log(JSON.stringify({peer_id:mesh.id,protocol:1,telemetry:false}));
   else if(cmd==="pair"){

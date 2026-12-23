@@ -8,9 +8,14 @@ between explicitly paired peers using mutual TLS 1.3.
 [Roadmap](context/ROADMAP.md) · [Contributing](CONTRIBUTING.md)
 
 > **Development alpha.** Manual endpoints, certificate pairing, message
-> acknowledgements and request/reply are implemented. Discovery, persistent
-> sessions, file transfer and advanced modules remain in development.
+> acknowledgements and request/reply are implemented. The current source adds
+> partial opt-in IPv4 DNS-SD discovery. Published package versions predate that
+> addition. Persistent sessions, file transfer and advanced modules remain in development.
 > Review the [limitations](context/LIMITATIONS.md) before deployment.
+
+The PyPI 0.1.0a1 and npm 0.1.0-alpha.2 prereleases contain the basic
+manual-endpoint messaging slice. DNS-SD is currently source-only and has not
+yet been released as a package update.
 
 ## Requirements
 
@@ -72,6 +77,7 @@ See [security architecture](context/SECURITY.md) and the
 
 - [Python API contract](context/SDK_PYTHON.md) and [Python package](packages/python/README.md)
 - [TypeScript API contract](context/SDK_TYPESCRIPT.md) and [TypeScript package](packages/typescript/README.md)
+- [LAN discovery](docs/DISCOVERY.md)
 - [Wire protocol](protocol/SPEC.md) and [shared test vectors](protocol/test-vectors/frames.json)
 - [Current implementation status](context/STATUS.md) and [verification evidence](context/VERIFICATION_2026-12-23.md)
 - [Product requirements](PRD.md) and [architecture](context/ARCHITECTURE.md)

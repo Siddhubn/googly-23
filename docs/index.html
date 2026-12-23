@@ -55,7 +55,7 @@
           <dl class="aside-facts">
             <div><dt>Transport</dt><dd>Mutual TLS over TCP</dd></div>
             <div><dt>Trust</dt><dd>Explicit certificate verification</dd></div>
-            <div><dt>Availability</dt><dd>Manual endpoints in the current alpha</dd></div>
+            <div><dt>Availability</dt><dd>Manual endpoints in published alphas</dd></div>
           </dl>
         </aside>
       </div>
@@ -65,7 +65,7 @@
         <div class="section-head"><p class="section-index">01</p><h2 id="what-heading">What it is</h2></div>
         <div class="prose">
           <p>googly-23 is an offline-first peer communication library for Python and Node. It provides local identities, bilateral certificate pairing, encrypted messages and request/reply across both SDKs.</p>
-          <p>The current development alpha uses explicit host and port endpoints. Automatic discovery, persistent sessions and advanced modules are still in development. Review the security limitations before using it outside a controlled environment.</p>
+          <p>The published package alphas use explicit host and port endpoints. Current source includes partial opt-in IPv4 DNS-SD discovery, but it has not yet been published as a package update. Persistent sessions and advanced modules remain in development. Review the security limitations before using it outside a controlled environment.</p>
         </div>
         <div class="card-grid">
           <article class="card"><h3>Identity</h3><p>Each private profile has a P-256 identity. Verify the full certificate fingerprint through a trusted channel before pairing.</p></article>

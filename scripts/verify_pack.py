@@ -49,4 +49,4 @@ for i in range(1,19):
     key=f'MD-{i:02}'
     assert key in prd and key in accept,key
 print(f'PASS: {len(required)} required files, {len(data["vectors"])} structural fixtures, 18 traceability IDs.')
-print('Design verification only; no googly-23 runtime implemented or tested.')
+print('Design pack fixtures checked. Run scripts/test_all.py for runtime verification.')

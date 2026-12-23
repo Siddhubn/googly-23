@@ -28,3 +28,13 @@ ADR-010: The initial messaging slice uses one TLS connection per operation.
 This keeps connection ownership and failure handling simple while the session
 manager is developed. Persistent sessions, heartbeat, connection arbitration,
 and reconnect behavior remain required before P1 can be marked complete.
+
+## ADR-011: LAN discovery implementation profile
+
+Implement DNS-SD with bounded IPv4 mDNS packets in both runtimes and no
+additional dependency. Advertisements carry protocol version, peer ID and a
+private IPv4 endpoint. Discovery remains a hint and cannot create trust or
+authorization. Require an explicit private-interface bind and match the
+advertised IPv4 address to the packet source before caching. TTL is capped at
+30 seconds and the in-memory cache at 256 peers. IPv6 discovery is deferred
+until both implementations have conformance and real-network evidence.

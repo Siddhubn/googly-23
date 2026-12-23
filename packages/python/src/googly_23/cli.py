@@ -26,8 +26,13 @@ def main():
     revoke.add_argument("peer")
     serve=sub.add_parser("serve")
     serve.add_argument("--port",type=int,default=0)
-    serve.add_argument("--host",default="127.0.0.1")
+    serve.add_argument("--host","--bind",dest="host",default="127.0.0.1")
     serve.add_argument("--lan",action="store_true")
+    discover=sub.add_parser("discover")
+    discover.add_argument("--lan",action="store_true")
+    discover.add_argument("--host","--bind",dest="host",default="127.0.0.1")
+    discover.add_argument("--timeout",type=float,default=1.0)
+    discover.add_argument("--trusted-only",action="store_true")
     send=sub.add_parser("send")
     send.add_argument("peer")
     send.add_argument("host")
@@ -35,7 +40,7 @@ def main():
     send.add_argument("text")
     args=p.parse_args()
     async def run():
-        mesh=Mesh(args.profile,host=getattr(args,"host","127.0.0.1") if args.command=="serve" else "127.0.0.1",
+        mesh=Mesh(args.profile,host=getattr(args,"host","127.0.0.1") if args.command in ("serve","discover") else "127.0.0.1",
                   port=getattr(args,"port",0) if args.command=="serve" else 0,lan=getattr(args,"lan",False))
         if args.command in ("init","invite"):
             print(json.dumps(mesh.export_invitation()))
@@ -49,6 +54,9 @@ def main():
             await mesh.revoke(args.peer)
         elif args.command=="send":
             print(json.dumps(await mesh.send(args.peer,args.text,endpoint=(args.host,args.port))))
+        elif args.command=="discover":
+            async with mesh:
+                print(json.dumps(await mesh.discover(args.timeout,args.trusted_only)))
         elif args.command=="serve":
             async with mesh:
                 print(json.dumps({"peer_id":mesh.id,"host":mesh.host,"port":mesh.port}),flush=True)

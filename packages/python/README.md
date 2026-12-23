@@ -16,3 +16,6 @@ async def run():
 Use `googly-23 --help` for local profile commands. Verify the full fingerprint
 out of band before pairing. Stop running peers before editing their profiles.
 See the repository status and limitations for incomplete features.
+
+The published package prerelease predates the source-only DNS-SD implementation.
+Check the repository status before relying on discovery.

@@ -24,3 +24,17 @@ are unverified. Do not deploy on untrusted networks yet.
 P2–P7 features and release gates remain unimplemented. The package names are
 provisional and registry ownership/availability has not been checked. No
 independent security audit or performance benchmark has been completed.
+
+## DNS-SD discovery slice
+
+IPv4 DNS-SD encode/decode, opt-in advertisement and lookup are implemented in
+both SDKs. Shared packet vectors and expiry/trust-filter unit tests pass.
+Discovery starts only when LAN mode and a private IPv4 bind are explicitly
+configured. No usable private interface was available for end-to-end LAN tests.
+One loopback multicast observation confirmed Python received a Node
+announcement. The reverse direction is intentionally filtered because loopback
+is not a LAN interface. Windows/macOS multicast behavior, interface changes,
+real subnet behavior, cache poisoning and spoofed mDNS flood handling need
+further verification. Hints are never trust. A discovered endpoint is used
+only after the peer ID is already trusted and mutual TLS validates the exact
+certificate pin.
