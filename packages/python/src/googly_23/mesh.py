@@ -52,6 +52,8 @@ class Mesh:
         self.server = None
         self.inbox = asyncio.Queue(maxsize=128)
         self.handler = None
+        self.capabilities_registry = {}
+        self.rpc_handlers = {}
         self.active = set()
         self.seen = OrderedDict()
         self.endpoints = {}
@@ -171,11 +173,33 @@ class Mesh:
                     await self._hello(r,w,peer)
                 f = await read_frame(r)
                 kind = f["type"]
-                action = {"MESSAGE":"message.receive","REQUEST":"message.request"}.get(kind)
+                action = {"MESSAGE":"message.receive","REQUEST":"message.request","CAP_LIST":"capability.list"}.get(kind)
+                if kind == "RPC_REQUEST":
+                    action = "rpc.invoke:" + str(f["body"].get("method", ""))
                 if not action or not self._allowed(peer,action):
                     await self._write(w,frame("ERROR",dict(code="FORBIDDEN",message="Operation denied",retryable=False),reply_to=f["id"]))
                     return
                 b = f["body"]
+                if kind == "CAP_LIST":
+                    if set(b) - {"filter"} or ("filter" in b and not isinstance(b["filter"],str)):
+                        raise ValueError("body")
+                    prefix=b.get("filter","")
+                    items=[v for v in self.capabilities_registry.values() if v["name"].startswith(prefix)]
+                    await self._write(w,frame("CAP_RESULT",dict(items=items),reply_to=f["id"]))
+                    return
+                if kind == "RPC_REQUEST":
+                    if set(b) != {"method","params","timeout_ms","streaming"} or b["streaming"] is not False:
+                        raise ValueError("body")
+                    method=b["method"]; ms=b["timeout_ms"]; handler=self.rpc_handlers.get(method)
+                    if type(ms) is not int or not 1 <= ms <= 120000:
+                        raise ValueError("timeout")
+                    if not handler:
+                        await self._write(w,frame("ERROR",dict(code="NOT_FOUND",message="Capability unavailable",retryable=False),reply_to=f["id"]))
+                        return
+                    async with asyncio.timeout(ms/1000):
+                        result=await handler(peer,b["params"])
+                    await self._write(w,frame("RPC_RESULT",dict(value=result),reply_to=f["id"]))
+                    return
                 required = {"kind","data","ack"} if kind == "MESSAGE" else {"kind","data","timeout_ms"}
                 if set(b) != required or "reply_to" in f or "stream" in f or "seq" in f:
                     raise ValueError("body")
@@ -245,6 +269,25 @@ class Mesh:
                     await w.wait_closed()
                 except Exception:
                     pass
+    def register_rpc(self, method, handler, *, version="1", description=""):
+        import re
+        if not re.fullmatch(r"[a-z0-9_-]+(?:\.[a-z0-9_-]+)*", method) or method in self.rpc_handlers:
+            raise ValueError("method")
+        self.rpc_handlers[method]=handler
+        self.capabilities_registry[method]={"name":method,"version":version,"description":description,
+                                             "streaming":False,"available":True}
+    async def capabilities(self, peer, *, endpoint=None, filter=None, timeout=10):
+        reply=await self._exchange(peer,endpoint,frame("CAP_LIST",{} if filter is None else {"filter":filter}),timeout)
+        if reply["type"]!="CAP_RESULT" or not isinstance(reply["body"].get("items"),list):
+            raise MeshError("INVALID_FRAME")
+        return reply["body"]["items"]
+    async def invoke(self, peer, method, params, *, endpoint=None, timeout=10):
+        ms=min(120000,max(1,int(timeout*1000)))
+        f=frame("RPC_REQUEST",dict(method=method,params=params,timeout_ms=ms,streaming=False))
+        reply=await self._exchange(peer,endpoint,f,timeout)
+        if reply["type"]!="RPC_RESULT" or set(reply["body"])!={"value"}:
+            raise MeshError("INVALID_FRAME")
+        return reply["body"]["value"]
     async def send(self, peer, value, *, endpoint=None, ack=True, timeout=10):
         reply = await self._exchange(peer,endpoint,frame("MESSAGE",dict(**payload(value),ack=ack)),timeout)
         if reply is None:

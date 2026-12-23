@@ -9,7 +9,7 @@ between explicitly paired peers using mutual TLS 1.3.
 
 > **Development alpha.** Manual endpoints, certificate pairing, message
 > acknowledgements and request/reply are implemented. The current source adds
-> partial opt-in IPv4 DNS-SD discovery. Published package versions predate that
+> partial opt-in IPv4 DNS-SD discovery and non-streaming RPC/capabilities. Published package versions predate that
 > addition. Persistent sessions, file transfer and advanced modules remain in development.
 > Review the [limitations](context/LIMITATIONS.md) before deployment.
 

@@ -9,7 +9,7 @@ from googly_23 import Mesh
 from googly_23.wire import decode
 
 ROOT = Path(__file__).resolve().parents[2]
-GRANTS = ["message.receive", "message.request"]
+GRANTS = ["message.receive", "message.request", "capability.list", "rpc.invoke:test.echo"]
 
 class Node:
     async def start(self, path):
@@ -55,6 +55,8 @@ class Interop(unittest.IsolatedAsyncioTestCase):
             m=await Node().start(Path(tmp)/"m")
             async def echo(peer,v): return v
             a.handler=b.handler=echo
+            a.register_rpc("test.echo",echo)
+            b.register_rpc("test.echo",echo)
             peers=[a,b,n,m]
             try:
                 for x in peers:
@@ -78,6 +80,14 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                             reply=await x.cmd(op="request",peer=y.id,value=value,endpoint=endpoint)
                         self.assertEqual(ack,{"status":"accepted"}, (x.id,y.id,ack))
                         self.assertEqual(reply,value,(x.id,y.id,reply))
+                        if isinstance(x,Mesh):
+                            caps=await x.capabilities(y.id,endpoint=("127.0.0.1",y.port))
+                            rpc=await x.invoke(y.id,"test.echo",value,endpoint=("127.0.0.1",y.port))
+                        else:
+                            caps=await x.cmd(op="capabilities",peer=y.id,endpoint=endpoint)
+                            rpc=await x.cmd(op="invoke",peer=y.id,method="test.echo",value=value,endpoint=endpoint)
+                        self.assertTrue(any(c["name"]=="test.echo" for c in caps))
+                        self.assertEqual(rpc,value)
                 binary=bytes(range(256))*4
                 self.assertEqual(await a.request(n.id,binary,endpoint=("127.0.0.1",n.port)),binary)
                 import base64
