@@ -64,8 +64,16 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                 return "late"
             a.register_rpc("test.slow",slow)
             b.register_rpc("test.slow",slow)
+            a.advertise({"name":"sensor.temperature","version":"1.0","streaming":False,
+                         "available":True,"metadata":{"unit":"celsius"}})
+            b.advertise({"name":"sensor.temperature","version":"1.0","streaming":False,
+                         "available":False,"metadata":{"unit":"celsius"}})
             peers=[a,b,n,m]
             try:
+                for node in (n,m):
+                    self.assertTrue(await node.cmd(op="advertise",capability={
+                        "name":"sensor.temperature","version":"1.0","streaming":False,
+                        "available":True,"metadata":{"unit":"celsius"}}))
                 for x in peers:
                     for y in peers:
                         if x is y: continue
@@ -94,7 +102,23 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                             caps=await x.cmd(op="capabilities",peer=y.id,endpoint=endpoint)
                             rpc=await x.cmd(op="invoke",peer=y.id,method="test.echo",value=value,endpoint=endpoint)
                         self.assertTrue(any(c["name"]=="test.echo" for c in caps))
+                        self.assertTrue(any(c["name"]=="sensor.temperature" for c in caps))
+                        self.assertEqual(len([c for c in caps if c["name"]=="sensor.temperature"]),1)
                         self.assertEqual(rpc,value)
+                with self.assertRaises(Exception):
+                    a.advertise({"name":"bad.*","version":"1","streaming":False,"available":True})
+                rejected=await n.cmd(op="advertise",capability={"name":"bad.*","version":"1","streaming":False,"available":True})
+                self.assertEqual(rejected["error"],"INVALID_ARGUMENT")
+                with self.assertRaises(Exception):
+                    a.advertise({"name":"too.large","version":"1","streaming":False,"available":True,
+                                 "metadata":{"blob":"x"*17000}})
+                rejected=await n.cmd(op="advertise",capability={"name":"too.large","version":"1","streaming":False,"available":True,
+                                                             "metadata":{"blob":"x"*17000}})
+                self.assertEqual(rejected["error"],"INVALID_ARGUMENT")
+                self.assertEqual([c["name"] for c in await a.capabilities(n.id,endpoint=("127.0.0.1",n.port),filter="sensor.")],
+                                 ["sensor.temperature"])
+                self.assertEqual([c["name"] for c in await n.cmd(op="capabilities",peer=a.id,
+                    endpoint={"host":"127.0.0.1","port":a.port},filter="sensor.")],["sensor.temperature"])
                 binary=bytes(range(256))*4
                 self.assertEqual(await a.request(n.id,binary,endpoint=("127.0.0.1",n.port)),binary)
                 import base64

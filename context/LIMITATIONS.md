@@ -18,6 +18,9 @@ complete error mapping, cancellation and full CLI conformance remain open.
 RPC handlers are limited to eight concurrent calls per receiver and observe a
 receiver deadline. Node handlers must honor the supplied AbortSignal for prompt
 resource release; a handler that never settles keeps its slot occupied.
+Capabilities can be advertised and listed, with availability and metadata,
+but there is no push update, signed discovery hint, or automatic provider
+health checking. An advertised capability does not make an RPC callable.
 Blocking persists in the local trust profile and closes active sockets.
 Current socket tracking closes connections for all peers on a block or revoke;
 per-peer connection ownership remains session-manager work.

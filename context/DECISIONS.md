@@ -89,3 +89,12 @@ handler can retain a slot; releasing it early would allow unbounded work.
 context. `untrust(peer)` removes the trust entry, equivalent to revocation.
 Reactivation requires an explicit, fingerprint-verified pairing operation.
 Discovery may still observe a blocked peer as an untrusted hint.
+
+## ADR-016: Bounded authenticated capability registry
+
+Both SDKs keep at most 128 local capabilities and limit the complete listing
+frame to 512 KiB. Metadata is capped at 16 KiB per entry. Advertisements are
+copied at registration and are returned only to peers granted
+`capability.list` over authenticated TLS. A standalone advertised capability
+does not register or authorize a callable RPC method. This uses the existing
+CAP_LIST/CAP_RESULT v1 wire contract.

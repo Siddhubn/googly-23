@@ -4,6 +4,8 @@ import base64
 import ssl
 import uuid
 import re
+import json
+import copy
 from collections import OrderedDict
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
@@ -18,6 +20,30 @@ class MeshError(Exception):
 
 TOPIC = re.compile(r"[a-z0-9_-]+(?:\.[a-z0-9_-]+)*\Z")
 EVENT_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\Z")
+CAPABILITY_NAME = re.compile(r"[a-z0-9_-]+(?:\.[a-z0-9_-]+)*\Z")
+
+def validate_capability(item):
+    if not isinstance(item, dict) or not {"name","version","streaming","available"} <= item.keys() or set(item) - {"name","version","description","input_schema","output_schema","streaming","metadata","available"}:
+        raise MeshError("INVALID_ARGUMENT")
+    name = item["name"]
+    if not isinstance(name,str) or not 1 <= len(name) <= 128 or not CAPABILITY_NAME.fullmatch(name):
+        raise MeshError("INVALID_ARGUMENT")
+    if not isinstance(item["version"],str) or not 1 <= len(item["version"]) <= 64 or not item["version"].isascii():
+        raise MeshError("INVALID_ARGUMENT")
+    if type(item["streaming"]) is not bool or type(item["available"]) is not bool:
+        raise MeshError("INVALID_ARGUMENT")
+    if "description" in item and (not isinstance(item["description"],str) or len(item["description"]) > 512):
+        raise MeshError("INVALID_ARGUMENT")
+    for key in ("input_schema","output_schema","metadata"):
+        if key in item and not isinstance(item[key],dict):
+            raise MeshError("INVALID_ARGUMENT")
+    try:
+        if "metadata" in item and len(json.dumps(item["metadata"],ensure_ascii=False,allow_nan=False).encode()) > 16384:
+            raise MeshError("INVALID_ARGUMENT")
+        encode(frame("CAP_RESULT",{"items":[item]}))
+    except (ValueError, TypeError, UnicodeError) as exc:
+        raise MeshError("INVALID_ARGUMENT") from exc
+    return item
 
 class EventSubscription:
     def __init__(self, mesh, peer, topic, reader, writer):
@@ -262,7 +288,7 @@ class Mesh:
                     return
                 b = f["body"]
                 if kind == "CAP_LIST":
-                    if set(b) - {"filter"} or ("filter" in b and not isinstance(b["filter"],str)):
+                    if set(b) - {"filter"} or ("filter" in b and (not isinstance(b["filter"],str) or len(b["filter"]) > 128)):
                         raise ValueError("body")
                     prefix=b.get("filter","")
                     items=[v for v in self.capabilities_registry.values() if v["name"].startswith(prefix)]
@@ -363,17 +389,33 @@ class Mesh:
                 except Exception:
                     pass
     def register_rpc(self, method, handler, *, version="1", description=""):
-        import re
-        if not re.fullmatch(r"[a-z0-9_-]+(?:\.[a-z0-9_-]+)*", method) or method in self.rpc_handlers:
+        if method in self.capabilities_registry:
             raise ValueError("method")
+        self.advertise({"name":method,"version":version,"description":description,
+                        "streaming":False,"available":True})
         self.rpc_handlers[method]=handler
-        self.capabilities_registry[method]={"name":method,"version":version,"description":description,
-                                             "streaming":False,"available":True}
+    def advertise(self, capability):
+        """Publish bounded local metadata to peers granted capability.list."""
+        item = validate_capability(capability)
+        name = item["name"]
+        if name in self.rpc_handlers or (name not in self.capabilities_registry and len(self.capabilities_registry) >= 128):
+            raise MeshError("RESOURCE_EXHAUSTED")
+        candidate = dict(self.capabilities_registry)
+        candidate[name] = item
+        try:
+            if len(encode(frame("CAP_RESULT",{"items":list(candidate.values())}))) > 524288:
+                raise MeshError("RESOURCE_EXHAUSTED")
+        except ValueError as exc:
+            raise MeshError("RESOURCE_EXHAUSTED") from exc
+        self.capabilities_registry[name] = copy.deepcopy(item)
     async def capabilities(self, peer, *, endpoint=None, filter=None, timeout=10):
         reply=await self._exchange(peer,endpoint,frame("CAP_LIST",{} if filter is None else {"filter":filter}),timeout)
-        if reply["type"]!="CAP_RESULT" or not isinstance(reply["body"].get("items"),list):
+        if reply["type"]!="CAP_RESULT" or set(reply["body"])!={"items"} or not isinstance(reply["body"]["items"],list) or len(reply["body"]["items"])>128:
             raise MeshError("INVALID_FRAME")
-        return reply["body"]["items"]
+        try:
+            return [validate_capability(item) for item in reply["body"]["items"]]
+        except MeshError as exc:
+            raise MeshError("INVALID_FRAME") from exc
     async def invoke(self, peer, method, params, *, endpoint=None, timeout=10):
         ms=min(120000,max(1,int(timeout*1000)))
         f=frame("RPC_REQUEST",dict(method=method,params=params,timeout_ms=ms,streaming=False))
