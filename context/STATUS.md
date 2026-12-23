@@ -32,6 +32,8 @@ merged through [PR #3](https://github.com/Siddhubn/googly-23/pull/3) at
   mutual TLS in both SDKs. Four language pairings, denial and grant removal
   passed locally. See [event evidence](VERIFICATION_EVENTS_2026-12-23.md).
 - MD-08 partial: Python async and TypeScript ESM SDKs, local profile CLI.
+  Remote protocol errors now preserve validated codes, retry flags and
+  correlated request IDs in both SDKs. See [error evidence](VERIFICATION_ERRORS_2026-12-23.md).
 - MD-17 partial: local wheel, sdist and npm tarball builds.
 
 ## Verification

@@ -15,6 +15,9 @@ The alpha is an incomplete development build. Manual endpoints and explicit
 pinning work on Linux loopback. mDNS discovery, full configuration precedence,
 persistent sessions, heartbeat, robust connection/handshake admission limits,
 complete error mapping, cancellation and full CLI conformance remain open.
+Typed protocol ERROR frames carry code, retryability and request correlation
+to both SDKs. Local socket, TLS and timeout failures still need consistent
+MeshError mapping; callers may encounter runtime-specific exceptions there.
 RPC handlers are limited to eight concurrent calls per receiver and observe a
 receiver deadline. Node handlers must honor the supplied AbortSignal for prompt
 resource release; a handler that never settles keeps its slot occupied.

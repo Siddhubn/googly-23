@@ -11,7 +11,14 @@ export type { Invitation } from "./identity.js";
 export type Json = null|boolean|number|string|Json[]|{[key:string]:Json};
 export interface RequestContext {requestId:string;signal:AbortSignal}
 export interface Capability {name:string;version:string;description?:string;input_schema?:Record<string,Json>;output_schema?:Record<string,Json>;streaming:boolean;metadata?:Record<string,Json>;available:boolean}
-export class MeshError extends Error {constructor(public code:string){super(code);}}
+export class MeshError extends Error {constructor(public code:string,public retryable=false,public requestId?:string){super(code);}}
+const errorCodes=new Set("INVALID_ARGUMENT INVALID_FRAME UNSUPPORTED_VERSION UNSUPPORTED_OPERATION UNAUTHENTICATED FORBIDDEN NOT_FOUND TIMEOUT CANCELLED BUSY RESOURCE_EXHAUSTED CONFLICT INTEGRITY_FAILED UNAVAILABLE INTERNAL".split(" "));
+function remoteError(reply:Frame):MeshError {
+  const b=reply.body;
+  if(Object.keys(b).sort().join(",")!=="code,message,retryable" || !errorCodes.has(b.code) ||
+     typeof b.message!=="string" || b.message.length>512 || typeof b.retryable!=="boolean")throw new MeshError("INVALID_FRAME");
+  return new MeshError(b.code,b.retryable,reply.reply_to);
+}
 const topicName=/^[a-z0-9_-]+(?:\.[a-z0-9_-]+)*$/;
 const eventId=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 function validateCapability(value:Capability):Capability {
@@ -330,7 +337,7 @@ export class Mesh {
       if(f.type==="MESSAGE" && !f.body.ack) return undefined;
       const reply=await r.read();
       if(reply.reply_to!==f.id) throw new MeshError("INVALID_FRAME");
-      if(reply.type==="ERROR") throw new MeshError(reply.body.code);
+      if(reply.type==="ERROR") throw remoteError(reply);
       return reply;
     } finally {clearTimeout(timer);this.sockets.delete(s);s.destroy();}
   }
@@ -380,7 +387,7 @@ export class Mesh {
       const f=frame("SUBSCRIBE",{topic});await write(s,f);
       const reply=await r.read();
       if(reply.reply_to!==f.id)throw new MeshError("INVALID_FRAME");
-      if(reply.type==="ERROR")throw new MeshError(reply.body.code);
+      if(reply.type==="ERROR")throw remoteError(reply);
       if(reply.type!=="ACK" || reply.body.status!=="accepted")throw new MeshError("INVALID_FRAME");
       return new EventSubscription(this,peer,topic,s,r);
     } catch(error) {s.destroy();throw error;} finally {clearTimeout(timer);}
