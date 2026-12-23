@@ -64,3 +64,11 @@ sends events with up to eight concurrent writes. It rechecks grants before
 each write; the receiver rechecks before yielding. This uses existing v1
 SUBSCRIBE, ACK, EVENT and UNSUBSCRIBE frames. No protocol version change.
 Retention, replay, reconnection and heartbeat remain separate session work.
+
+## ADR-011 implementation correction: Node discovery lifecycle
+
+The Node DNS-SD parser and multicast service existed, but `Mesh` had not
+started or exposed the service. The LAN-opt-in peer now creates it only after
+the TLS listener is bound, stops it on close, and fails start if multicast
+setup fails. Discovered addresses remain untrusted candidates; cached
+endpoints are still checked against the paired TLS certificate and pin on use.

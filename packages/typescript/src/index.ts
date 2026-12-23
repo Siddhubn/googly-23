@@ -1,7 +1,7 @@
 import * as tls from "node:tls";
 import { constants as cryptoConstants } from "node:crypto";
 import { isIP } from "node:net";
-import { Discovery, selectIPv4 } from "./discovery.js";
+import { Discovery } from "./discovery.js";
 import { randomUUID, X509Certificate } from "node:crypto";
 import { Identity, digest, type Invitation } from "./identity.js";
 import { decode, encode, MAX, type Frame } from "./wire.js";
@@ -116,7 +116,24 @@ export class Mesh {
     });
     s.on("tlsClientError",()=>{});
     await new Promise<void>((resolve,reject)=>{s.once("error",reject);s.listen(this.port,this.host,()=>{s.removeListener("error",reject);resolve();});});
-    this.server=s; this.port=(s.address() as import("node:net").AddressInfo).port; return this;
+    this.server=s; this.port=(s.address() as import("node:net").AddressInfo).port;
+    if(this.lan){
+      try {const discovery=new Discovery(this.id,this.host,this.port);await discovery.start();this.discovery=discovery;}
+      catch(error){await this.close();throw error;}
+    }
+    return this;
+  }
+  async discover(options:{timeoutMs?:number;trustedOnly?:boolean}={}){
+    if(!this.discovery)return [];
+    const trusted=options.trustedOnly?new Set(Object.entries(this.identity.trust)
+      .filter(([,entry])=>!entry.blocked).map(([id])=>id)):undefined;
+    const hints=await this.discovery.discover(options.timeoutMs??1000,trusted);
+    return hints.map(hint=>{
+      this.endpoints.set(hint.id,{host:hint.host,port:hint.port});
+      const entry=this.identity.trust[hint.id];
+      return {id:hint.id,host:hint.host,port:hint.port,expires_at:hint.expiresAt,
+        trusted:!!entry&&!entry.blocked};
+    });
   }
   async close(){
     this.discovery?.close();this.discovery=undefined;
