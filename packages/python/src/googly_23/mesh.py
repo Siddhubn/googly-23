@@ -122,6 +122,18 @@ class Mesh:
         self.identity.save()
     async def revoke(self, peer):
         self.identity.revoke(peer)
+        await self._trust_changed()
+    async def block(self, peer):
+        """Deny a paired peer and keep a local record of the block."""
+        if peer not in self.identity.trust:
+            raise MeshError("NOT_FOUND")
+        self.identity.trust[peer]["blocked"] = True
+        self.identity.save()
+        await self._trust_changed()
+    async def untrust(self, peer):
+        """Remove a peer's certificate and grants from local trust."""
+        await self.revoke(peer)
+    async def _trust_changed(self):
         for writer in list(self.active):
             writer.close()
         if self.server:

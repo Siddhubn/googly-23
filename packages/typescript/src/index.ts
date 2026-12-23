@@ -103,6 +103,14 @@ export class Mesh {
     for(const s of this.sockets) s.destroy();
     this.refresh();
   }
+  async block(peer:string){
+    const entry=this.identity.trust[peer];
+    if(!entry)throw new MeshError("NOT_FOUND");
+    entry.blocked=true;await this.identity.save();
+    for(const s of this.sockets)s.destroy();
+    this.refresh();
+  }
+  async untrust(peer:string){await this.revoke(peer);}
   private options() {
     return {key:this.identity.pem,cert:this.identity.cert,ca:Object.values(this.identity.trust).filter(x=>!x.blocked).map(x=>x.certificate_pem),
       secureOptions:cryptoConstants.SSL_OP_NO_TICKET,minVersion:"TLSv1.3" as const,maxVersion:"TLSv1.3" as const,ALPNProtocols:["googly-23/1"],rejectUnauthorized:true};

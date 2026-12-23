@@ -18,6 +18,9 @@ complete error mapping, cancellation and full CLI conformance remain open.
 RPC handlers are limited to eight concurrent calls per receiver and observe a
 receiver deadline. Node handlers must honor the supplied AbortSignal for prompt
 resource release; a handler that never settles keeps its slot occupied.
+Blocking persists in the local trust profile and closes active sockets.
+Current socket tracking closes connections for all peers on a block or revoke;
+per-peer connection ownership remains session-manager work.
 Broadcast is a bounded set of individual sends. Delivery can succeed for some
 peers and fail for others. It has no group transaction or durable queue.
 Exact-topic events are available in the current source SDKs. Subscriptions

@@ -81,3 +81,11 @@ Python cancels the handler task through asyncio timeout. Node supplies an
 AbortSignal to the handler and retains its admission slot until the handler
 settles, including after the caller receives `TIMEOUT`. A noncooperative Node
 handler can retain a slot; releasing it early would allow unbounded work.
+
+## ADR-015: Persistent local peer blocking
+
+`block(peer)` retains the peer's pinned certificate in the trust profile with
+`blocked=true`, closes local active sockets and rebuilds the server trust
+context. `untrust(peer)` removes the trust entry, equivalent to revocation.
+Reactivation requires an explicit, fingerprint-verified pairing operation.
+Discovery may still observe a blocked peer as an untrusted hint.
