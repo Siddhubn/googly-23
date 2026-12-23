@@ -5,6 +5,8 @@ import { Discovery, selectIPv4 } from "./discovery.js";
 import { randomUUID, X509Certificate } from "node:crypto";
 import { Identity, digest, type Invitation } from "./identity.js";
 import { decode, encode, MAX, type Frame } from "./wire.js";
+export { buildManifest, canonicalJson, manifestDigest, validateManifest, validatePath, CHUNK_SIZE } from "./files.js";
+export type { FileManifest, FileEntry, DirectoryEntry } from "./files.js";
 export type { Invitation } from "./identity.js";
 export type Json = null|boolean|number|string|Json[]|{[key:string]:Json};
 export class MeshError extends Error {constructor(public code:string){super(code);}}

@@ -78,6 +78,7 @@ See [security architecture](context/SECURITY.md) and the
 - [Python API contract](context/SDK_PYTHON.md) and [Python package](packages/python/README.md)
 - [TypeScript API contract](context/SDK_TYPESCRIPT.md) and [TypeScript package](packages/typescript/README.md)
 - [LAN discovery](docs/DISCOVERY.md)
+- [File manifest API and current transfer limitations](docs/FILES.md)
 - [Wire protocol](protocol/SPEC.md) and [shared test vectors](protocol/test-vectors/frames.json)
 - [Current implementation status](context/STATUS.md) and [verification evidence](context/VERIFICATION_2026-12-23.md)
 - [Product requirements](PRD.md) and [architecture](context/ARCHITECTURE.md)
