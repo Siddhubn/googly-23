@@ -11,3 +11,27 @@ Offline bundle: OS/arch/runtime-specific wheelhouse with transitive/build deps, 
 3. Obtain owner's explicit approval for exact registry/account/name/version/artifacts; interactive auth/trusted publishing per current registry requirements; tokens never in code/log/config. Do not attempt to claim names automatically.
 4. Approved commands only: python -m twine upload dist/*; npm publish --access public (actual project paths/registry verified). Verify public package install independently when network allowed; compare artifact hashes and version, record URL. If partial publish, do not blindly retry or overwrite; inspect registry state, inform owner and plan coordinated patch.
 5. Authorized git tag/release only after verification; publish release notes, docs, maintain semver. If no credentials/approval/network mark PREPARED not PUBLISHED.
+
+## Current prerelease
+
+The development versions are Python `0.1.0a1` and npm `0.1.0-alpha.1`.
+P1 remains incomplete. Review STATUS and LIMITATIONS before any public
+prerelease. Stable release gates have not passed.
+
+Run `python3 scripts/build_release.py` with Python build tooling, cryptography,
+Node and TypeScript dependencies installed. This runs local tests and writes
+artifacts and SHA-256 checksums under `artifacts/release/`. It never publishes
+or reads credentials.
+
+The local ignored `.env` may contain `NPM_ACCESS` and `PyPI_ACCESS` for an
+authorized release. Keep it private and never commit or print it. Use a
+short-lived, least-privilege token where supported. npm requires a granular
+publish token with the appropriate 2FA setting for noninteractive publishing.
+PyPI tokens use the `__token__` username. Check registry ownership and current
+policies before uploading.
+
+After a prerelease is published, consumers can install with
+`python -m pip install --pre googly-23` and
+`npm install googly-23@alpha` if the npm alpha tag was used. Stable default
+install commands require a stable release. Other languages can implement the
+documented wire protocol; native SDKs currently cover Python and Node.

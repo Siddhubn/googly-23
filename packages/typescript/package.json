@@ -30,5 +30,21 @@
   },
   "bin": {
     "googly-23": "./dist/cli.js"
-  }
+  },
+  "description": "Offline authenticated peer communication",
+  "homepage": "https://siddhubn.github.io/googly-23/",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Siddhubn/googly-23.git",
+    "directory": "packages/typescript"
+  },
+  "bugs": {
+    "url": "https://github.com/Siddhubn/googly-23/issues"
+  },
+  "keywords": [
+    "offline",
+    "p2p",
+    "tls",
+    "messaging"
+  ]
 }
