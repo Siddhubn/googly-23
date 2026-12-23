@@ -5,8 +5,9 @@ Updated 2026-12-23 UTC. Source changes are committed to main. Python and Node de
 ## Current phase
 P0 foundation and P1 messaging slice in progress.
 
-Current change: file-manifest primitives are committed on
-`feature/file-manifest-primitives` and tracked in [PR #1](https://github.com/Siddhubn/googly-23/pull/1). Merge is pending.
+Current change: file-manifest primitives were merged to `main` through
+[PR #1](https://github.com/Siddhubn/googly-23/pull/1) at merge commit
+`f110693`.
 
 ## Implemented
 - MD-01 partial: local P-256 identities, explicit fingerprint pairing, pins,
