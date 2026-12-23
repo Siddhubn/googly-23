@@ -21,7 +21,7 @@ async function main(){
     if(cmd==="serve" && args.length)servePort=Number(args.shift());
   }
   if(!cmd || cmd==="--help"){
-    console.log("googly-23 [--profile directory] init|invite|doctor|pair file fingerprint [grants...]|grant peer [actions...]|revoke peer|serve [--lan --bind private-ip --port n]|discover [--lan --bind private-ip]|send peer host port text");return;
+    console.log("googly-23 [--profile directory] init|invite|doctor|pair file fingerprint [grants...]|grant peer [actions...]|revoke peer|block peer|untrust peer|serve [--lan --bind private-ip --port n]|discover [--lan --bind private-ip]|send peer host port text");return;
   }
   if(!directory) throw Error("profile required");
   const mesh=await Mesh.create({directory,lan,host});
@@ -32,6 +32,8 @@ async function main(){
     console.log(await mesh.pair(JSON.parse(await readFile(file,"utf8")),{verifiedFingerprint:fp,grants}));
   } else if(cmd==="grant"){const [peer,...grants]=args; await mesh.grant(peer,grants);}
   else if(cmd==="revoke") await mesh.revoke(args[0]);
+  else if(cmd==="block") await mesh.block(args[0]);
+  else if(cmd==="untrust") await mesh.untrust(args[0]);
   else if(cmd==="send"){
     const [peer,host,port,text]=args;
     console.log(JSON.stringify(await mesh.send(peer,text,{host,port:Number(port)})));

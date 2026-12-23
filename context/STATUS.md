@@ -18,7 +18,7 @@ merged through [PR #3](https://github.com/Siddhubn/googly-23/pull/3) at
 ## Implemented
 - MD-01 partial: local P-256 identities, explicit fingerprint pairing, pins,
   grants, revocation and persistent peer blocking, TLS 1.3 mutual authentication.
-  See [blocking evidence](VERIFICATION_BLOCKING_2026-12-23.md).
+  Python and Node CLIs expose block and untrust. See [blocking evidence](VERIFICATION_BLOCKING_2026-12-23.md).
 - MD-02 partial: opt-in IPv4 DNS-SD announcement/lookup, private-source validation, bounded peer cache, TTL and trusted-only filtering. Node `Mesh` now starts discovery in LAN mode, exposes `discover()` and caches candidate endpoints; its CLI `discover` command runs. Real LAN verification pending. See [Node lifecycle evidence](VERIFICATION_NODE_DISCOVERY_2026-12-23.md).
 - MD-05 partial: registered non-streaming RPC and capability listing with per-method grants. Receivers now enforce RPC deadlines and an eight-handler admission cap in both SDKs. Schema validation, wire cancellation and streaming remain pending. See [RPC deadline evidence](VERIFICATION_RPC_DEADLINES_2026-12-23.md).
 - MD-06 partial: deterministic bounded manifest creation and validation in both SDKs, with a shared canonicalization fixture and unsafe path/link rejection. Transfer protocol, staging, acceptance, resume and commit are not implemented.
