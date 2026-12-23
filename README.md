@@ -76,6 +76,7 @@ See [security architecture](context/SECURITY.md) and the
 ## SDKs and documentation
 
 - [Try the 13-feature local quickstart](docs/GETTING_STARTED.md) using either Python or Node.
+- [Send to several trusted peers](docs/MESSAGING.md) using bounded broadcast fanout in either SDK.
 - [Watch the 29-second source feature tour](docs/demo.mp4).
 - [Optional video-generation prompt](docs/VIDEO_GENERATION_PROMPT.md) for a narrated version.
 - [Watch the 15-second plain-language demo](docs/everyday-demo-15s.mp4) and use the [prompt for everyone](docs/VIDEO_PROMPT_FOR_EVERYONE.md) for a narrated, translatable explainer.

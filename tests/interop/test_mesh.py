@@ -93,6 +93,24 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                 import base64
                 encoded=base64.b64encode(binary).decode()
                 self.assertEqual(await n.cmd(op="binary",peer=a.id,value=encoded,endpoint={"host":"127.0.0.1","port":a.port}),encoded)
+                fanout=await a.broadcast({"group":"hello"},[b.id,n.id],endpoints={
+                    b.id:("127.0.0.1",b.port),n.id:("127.0.0.1",n.port)})
+                self.assertEqual({peer:outcome["result"] for peer,outcome in fanout.items()},
+                                 {b.id:{"status":"accepted"},n.id:{"status":"accepted"}})
+                node_fanout=await n.cmd(op="broadcast",value={"group":"from node"},peers=[a.id,m.id],endpoints={
+                    a.id:{"host":"127.0.0.1","port":a.port},m.id:{"host":"127.0.0.1","port":m.port}})
+                self.assertEqual({peer:outcome["result"] for peer,outcome in node_fanout.items()},
+                                 {a.id:{"status":"accepted"},m.id:{"status":"accepted"}})
+                partial=await a.broadcast("partial",[b.id,n.id],endpoints={
+                    b.id:("127.0.0.1",b.port),n.id:("127.0.0.1",b.port)})
+                self.assertTrue(partial[b.id]["success"])
+                self.assertFalse(partial[n.id]["success"])
+                unauthorized=await a.broadcast("trusted only",["0"*64])
+                self.assertEqual(unauthorized["0"*64],{"success":False,"error":"UNAUTHENTICATED"})
+                with self.assertRaises(Exception):
+                    await a.broadcast("duplicate",[b.id,b.id])
+                rejected=await n.cmd(op="broadcast",value="duplicate",peers=[a.id,a.id])
+                self.assertEqual(rejected["error"],"INVALID_ARGUMENT")
                 with self.assertRaises(Exception):
                     await a.send(n.id,"wrong endpoint",endpoint=("127.0.0.1",b.port),timeout=3)
                 with self.assertRaises(ValueError):

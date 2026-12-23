@@ -28,6 +28,9 @@ ADR-010: The initial messaging slice uses one TLS connection per operation.
 This keeps connection ownership and failure handling simple while the session
 manager is developed. Persistent sessions, heartbeat, connection arbitration,
 and reconnect behavior remain required before P1 can be marked complete.
+Broadcast is local fanout using this operation-bound transport. One call accepts
+up to 32 distinct peer IDs, performs at most eight sends concurrently, and
+returns one result per peer. It adds no wire operation or automatic retry.
 
 ## ADR-011: LAN discovery implementation profile
 
