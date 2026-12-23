@@ -9,6 +9,12 @@ Current change: file-manifest primitives were merged to `main` through
 [PR #1](https://github.com/Siddhubn/googly-23/pull/1) at merge commit
 `f110693`.
 
+The Python/Node quickstarts and feature tour were merged through
+[PR #2](https://github.com/Siddhubn/googly-23/pull/2) at `b53f024`. A separate
+15-second, plain-language demo and an everyday-language generation prompt are
+now being added. See the verification evidence linked below after this change
+is merged.
+
 ## Implemented
 - MD-01 partial: local P-256 identities, explicit fingerprint pairing, pins,
   grants and revocation, TLS 1.3 mutual authentication.
@@ -25,6 +31,10 @@ Current change: file-manifest primitives were merged to `main` through
 See [baseline evidence](VERIFICATION_2026-12-23.md), [DNS-SD evidence](VERIFICATION_DNS_SD_2026-12-23.md) and [file manifest evidence](VERIFICATION_FILES_2026-12-23.md). Shared wire fixtures
 and four language-direction loopback exchanges passed. The full test runner now
 executes both numbered quickstarts. See [showcase evidence](VERIFICATION_SHOWCASE_2026-12-23.md). P0/P1 exit gates remain open. No release readiness claim.
+
+The plain-language video is a 15-second captioned illustration with a prompt
+for longer narration and translated subtitles. It is not a screen recording.
+See [plain-language video evidence](VERIFICATION_PLAIN_LANGUAGE_VIDEO_2026-12-23.md).
 
 ## Remaining
 - MD-02 discovery, peer lifecycle, network interface handling and real LAN tests.
