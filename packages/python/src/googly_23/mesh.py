@@ -61,11 +61,14 @@ class EventSubscription:
     def __init__(self, mesh, peer, topic, reader, writer):
         self.mesh, self.peer, self.topic = mesh, peer, topic
         self.reader, self.writer = reader, writer
+        self._reading = False
+        self._closed = False
     def __aiter__(self):
         return self
     async def __anext__(self):
         if self.writer.is_closing():
             raise StopAsyncIteration
+        self._reading = True
         try:
             while True:
                 event = await read_frame(self.reader)
@@ -80,8 +83,27 @@ class EventSubscription:
         except BaseException:
             await self.close()
             raise
+        finally:
+            self._reading = False
     async def close(self):
-        self.writer.close()
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            if not self.writer.is_closing() and not self._reading:
+                async with asyncio.timeout(2):
+                    request = frame("UNSUBSCRIBE",{"topic":self.topic})
+                    await self.mesh._write(self.writer,request)
+                    while True:
+                        reply = await read_frame(self.reader)
+                        if reply.get("reply_to") == request["id"]:
+                            break
+                        if reply["type"] != "EVENT":
+                            break
+        except Exception:
+            pass
+        finally:
+            self.writer.close()
         try:
             await self.writer.wait_closed()
         except Exception:

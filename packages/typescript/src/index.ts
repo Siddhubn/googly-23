@@ -70,16 +70,19 @@ function write(s:tls.TLSSocket,f:Frame):Promise<void>{
   return new Promise((resolve,reject)=>s.write(encode(f),e=>e?reject(e):resolve()));
 }
 export class EventSubscription implements AsyncIterableIterator<{peer:string;topic:string;event_id:string;data:Json}> {
+  private reading=false;
+  private closed=false;
   constructor(private mesh:Mesh,private peer:string,private topic:string,private socket:tls.TLSSocket,private reader:Reader){}
   [Symbol.asyncIterator](){return this;}
   async next():Promise<IteratorResult<{peer:string;topic:string;event_id:string;data:Json}>>{
     if(this.socket.destroyed) return {done:true,value:undefined};
     let event:Frame;
+    this.reading=true;
     try {event=await this.reader.read();} catch(error) {
       await this.close();
       if(error instanceof Error && error.message==="EOF")return {done:true,value:undefined};
       throw new MeshError("INVALID_FRAME");
-    }
+    } finally {this.reading=false;}
     if(event.type!=="EVENT" || Object.keys(event.body).sort().join(",")!=="data,event_id,topic" ||
        event.body.topic!==this.topic || typeof event.body.event_id!=="string" || !eventId.test(event.body.event_id)) {
       await this.close();throw new MeshError("INVALID_FRAME");
@@ -89,7 +92,25 @@ export class EventSubscription implements AsyncIterableIterator<{peer:string;top
     }
     return {done:false,value:{peer:this.peer,...event.body} as {peer:string;topic:string;event_id:string;data:Json}};
   }
-  async close(){this.socket.destroy();}
+  async close(){
+    if(this.closed)return;
+    this.closed=true;
+    try {
+      if(!this.socket.destroyed && !this.reading){
+        const request=frame("UNSUBSCRIBE",{topic:this.topic});
+        await new Promise<void>((resolve,reject)=>{
+          const timer=setTimeout(()=>reject(Error("timeout")),2000);
+          (async()=>{
+            await write(this.socket,request);
+            for(;;){
+              const reply=await this.reader.read();
+              if(reply.reply_to===request.id || reply.type!=="EVENT")break;
+            }
+          })().then(()=>{clearTimeout(timer);resolve();},error=>{clearTimeout(timer);reject(error);});
+        });
+      }
+    } catch {} finally {this.socket.destroy();}
+  }
   async return():Promise<IteratorResult<{peer:string;topic:string;event_id:string;data:Json}>>{
     await this.close();return {done:true,value:undefined};
   }

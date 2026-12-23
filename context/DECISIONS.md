@@ -122,3 +122,10 @@ enforce wire `timeout_ms` and return correlated `TIMEOUT` or `BUSY` errors.
 Python cancels a timed-out request handler. Node supplies an AbortSignal and
 retains its slot until handler settlement, as for RPC. This preserves bounded
 admission while the session manager and wire CANCEL remain pending.
+
+## ADR-020: Subscription close handshake
+
+Both SDKs attempt UNSUBSCRIBE/ACK on an idle, healthy subscription and bound
+the wait to two seconds. A concurrent event read or broken socket closes the
+connection directly; the publisher removes its subscription in the handler's
+finalization path. No retention or automatic resubscribe is introduced.
