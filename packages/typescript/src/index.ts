@@ -9,6 +9,7 @@ export { buildManifest, canonicalJson, manifestDigest, validateManifest, validat
 export type { FileManifest, FileEntry, DirectoryEntry } from "./files.js";
 export type { Invitation } from "./identity.js";
 export type Json = null|boolean|number|string|Json[]|{[key:string]:Json};
+export interface RequestContext {requestId:string;signal:AbortSignal}
 export class MeshError extends Error {constructor(public code:string){super(code);}}
 const topicName=/^[a-z0-9_-]+(?:\.[a-z0-9_-]+)*$/;
 const eventId=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -77,7 +78,8 @@ export class Mesh {
   private inbox:Array<{peer:string;value:Json|Uint8Array}>=[];
   private seen=new Map<string,number>();
   private handler?: (peer:string,value:Json|Uint8Array)=>Promise<Json|Uint8Array>;
-  private rpcHandlers=new Map<string,(peer:string,params:Json)=>Promise<Json>>();
+  private rpcHandlers=new Map<string,(peer:string,params:Json,context:RequestContext)=>Promise<Json>>();
+  private activeHandlers=0;
   private capabilityMap=new Map<string,{name:string;version:string;description:string;streaming:boolean;available:boolean}>();
   private subscriptions=new Map<string,Map<tls.TLSSocket,string>>();
   private constructor(private identity:Identity,public host:string,public port:number,lan:boolean){this.lan=lan;}
@@ -202,8 +204,25 @@ export class Mesh {
          !Number.isInteger(f.body.timeout_ms)||f.body.timeout_ms<1||f.body.timeout_ms>120000)throw Error("body");
       const fn=this.rpcHandlers.get(f.body.method);
       if(!fn){await write(s,frame("ERROR",{code:"NOT_FOUND",message:"Capability unavailable",retryable:false},{reply_to:f.id}));return;}
-      const result=await fn(peer,f.body.params);
-      await write(s,frame("RPC_RESULT",{value:result},{reply_to:f.id}));return;
+      if(this.activeHandlers>=8){await write(s,frame("ERROR",{code:"BUSY",message:"Handler limit",retryable:true},{reply_to:f.id}));return;}
+      this.activeHandlers++;
+      s.setTimeout(f.body.timeout_ms+5000,()=>s.destroy());
+      const controller=new AbortController();
+      let timer:ReturnType<typeof setTimeout>|undefined;
+      try {
+        const deadline=new Promise<never>((_resolve,reject)=>{
+          timer=setTimeout(()=>{reject(new MeshError("TIMEOUT"));controller.abort();},f.body.timeout_ms);
+        });
+        const running=Promise.resolve().then(()=>fn(peer,f.body.params,{requestId:f.id,signal:controller.signal}));
+        void running.then(()=>{this.activeHandlers--;},()=>{this.activeHandlers--;});
+        const result=await Promise.race([running,deadline]);
+        if(!s.destroyed)await write(s,frame("RPC_RESULT",{value:result},{reply_to:f.id}));
+      } catch(error) {
+        if(error instanceof MeshError && error.code==="TIMEOUT" && !s.destroyed)
+          await write(s,frame("ERROR",{code:"TIMEOUT",message:"Handler deadline",retryable:false},{reply_to:f.id}));
+        else throw error;
+      } finally {if(timer)clearTimeout(timer);}
+      return;
     }
     const required=f.type==="MESSAGE"?["kind","data","ack"]:["kind","data","timeout_ms"];
     if(Object.keys(f.body).length!==3 || required.some(k=>!Object.hasOwn(f.body,k)) || f.reply_to || f.stream || f.seq!==undefined) throw Error("body");
@@ -229,7 +248,7 @@ export class Mesh {
     }
   }
   receive(){return this.inbox.shift();}
-  registerRpc(method:string,handler:(peer:string,params:Json)=>Promise<Json>,options:{version?:string;description?:string}={}){
+  registerRpc(method:string,handler:(peer:string,params:Json,context:RequestContext)=>Promise<Json>,options:{version?:string;description?:string}={}){
     if(!/^[a-z0-9_-]+(?:\.[a-z0-9_-]+)*$/.test(method)||this.rpcHandlers.has(method))throw Error("method");
     this.rpcHandlers.set(method,handler);
     this.capabilityMap.set(method,{name:method,version:options.version??"1",description:options.description??"",streaming:false,available:true});

@@ -15,6 +15,9 @@ The alpha is an incomplete development build. Manual endpoints and explicit
 pinning work on Linux loopback. mDNS discovery, full configuration precedence,
 persistent sessions, heartbeat, robust connection/handshake admission limits,
 complete error mapping, cancellation and full CLI conformance remain open.
+RPC handlers are limited to eight concurrent calls per receiver and observe a
+receiver deadline. Node handlers must honor the supplied AbortSignal for prompt
+resource release; a handler that never settles keeps its slot occupied.
 Broadcast is a bounded set of individual sends. Delivery can succeed for some
 peers and fail for others. It has no group transaction or durable queue.
 Exact-topic events are available in the current source SDKs. Subscriptions
