@@ -14,3 +14,6 @@ await mesh.close();
 
 Pair only after independently verifying the full certificate fingerprint.
 Use `googly-23 --help` for local profile commands. Profiles must be private.
+
+The published package prerelease predates the source-only DNS-SD implementation.
+Check the repository status before relying on discovery.

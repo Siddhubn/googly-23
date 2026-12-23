@@ -7,6 +7,7 @@ from collections import OrderedDict
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 from .identity import Identity, digest
+from .discovery import Discovery
 from .wire import encode, read_frame, MAX
 
 class MeshError(Exception):
@@ -40,20 +41,32 @@ class Mesh:
         if lan:
             import ipaddress
             address = ipaddress.ip_address(host)
-            allowed = ("127.0.0.0/8","10.0.0.0/8","172.16.0.0/12","192.168.0.0/16","169.254.0.0/16","::1/128","fc00::/7","fe80::/10")
+            if address.version != 4:
+                raise ValueError("DNS-SD currently requires IPv4")
+            allowed = ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16","169.254.0.0/16","::1/128","fc00::/7","fe80::/10")
             if not any(address in ipaddress.ip_network(net) for net in allowed):
                 raise ValueError("bind must be a private interface address")
         self.identity = Identity(directory)
         self.host, self.port = host, port
+        self.lan = lan
         self.server = None
         self.inbox = asyncio.Queue(maxsize=128)
         self.handler = None
         self.active = set()
         self.seen = OrderedDict()
         self.endpoints = {}
+        self.discovery = None
     @property
     def id(self):
         return self.identity.id
+    async def discover(self, timeout=1.0, trusted_only=False):
+        if not self.discovery:
+            return []
+        peers = await self.discovery.discover(timeout, self.identity.trust.keys() if trusted_only else None)
+        for peer in peers:
+            peer["trusted"] = peer["id"] in self.identity.trust and not self.identity.trust[peer["id"]]["blocked"]
+            self.endpoints[peer["id"]] = (peer["host"],peer["port"])
+        return peers
     def export_invitation(self):
         return self.identity.invite()
     def pair(self, invite, *, verified_fingerprint, grants=()):
@@ -94,8 +107,18 @@ class Mesh:
             self.server = await asyncio.start_server(self._accept, self.host, self.port,
                 ssl=self.server_context, ssl_handshake_timeout=5, limit=MAX+4, start_serving=True)
             self.port = self.server.sockets[0].getsockname()[1]
+            if self.lan:
+                try:
+                    self.discovery = Discovery(self.id,self.host,self.port)
+                    await self.discovery.start()
+                except Exception:
+                    await self.close()
+                    raise
         return self
     async def close(self):
+        if self.discovery:
+            await self.discovery.close()
+            self.discovery = None
         if self.server:
             self.server.close()
             await self.server.wait_closed()

@@ -1,6 +1,7 @@
 import * as tls from "node:tls";
 import { constants as cryptoConstants } from "node:crypto";
 import { isIP } from "node:net";
+import { Discovery, selectIPv4 } from "./discovery.js";
 import { randomUUID, X509Certificate } from "node:crypto";
 import { Identity, digest, type Invitation } from "./identity.js";
 import { decode, encode, MAX, type Frame } from "./wire.js";
@@ -40,16 +41,19 @@ function write(s:tls.TLSSocket,f:Frame):Promise<void>{
 }
 export class Mesh {
   private server?:tls.Server;
+  private discovery?:Discovery;
+  private endpoints=new Map<string,{host:string;port:number}>();
+  private readonly lan:boolean;
   private sockets=new Set<tls.TLSSocket>();
   private inbox:Array<{peer:string;value:Json|Uint8Array}>=[];
   private seen=new Map<string,number>();
   private handler?: (peer:string,value:Json|Uint8Array)=>Promise<Json|Uint8Array>;
-  private constructor(private identity:Identity,public host:string,public port:number){}
+  private constructor(private identity:Identity,public host:string,public port:number,lan:boolean){this.lan=lan;}
   static async create(opts:{directory:string;host?:string;port?:number;lan?:boolean}):Promise<Mesh>{
     const host=opts.host??"127.0.0.1";
     if(!opts.lan && !["127.0.0.1","::1"].includes(host)) throw Error("LAN requires opt-in");
-    if(opts.lan && !(/^(127\.|10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|169\.254\.)/.test(host) && isIP(host)===4) && host!=="::1" && !(isIP(host)===6 && /^(fc|fd|fe[89ab])/i.test(host))) throw Error("private interface required");
-    return new Mesh(await new Identity(opts.directory).init(),host,opts.port??0);
+    if(opts.lan && (isIP(host)!==4 || !/^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|169\.254\.)/.test(host))) throw Error("private IPv4 interface required");
+    return new Mesh(await new Identity(opts.directory).init(),host,opts.port??0,opts.lan??false);
   }
   get id(){return this.identity.id;}
   exportInvitation(){return this.identity.invite();}
@@ -83,6 +87,7 @@ export class Mesh {
     this.server=s; this.port=(s.address() as import("node:net").AddressInfo).port; return this;
   }
   async close(){
+    this.discovery?.close();this.discovery=undefined;
     for(const s of this.sockets) s.destroy();
     const server=this.server; this.server=undefined;
     if(server) await new Promise<void>(resolve=>server.close(()=>resolve()));
@@ -138,9 +143,10 @@ export class Mesh {
   }
   receive(){return this.inbox.shift();}
   onRequest(handler:(peer:string,value:Json|Uint8Array)=>Promise<Json|Uint8Array>){this.handler=handler;}
-  private async exchange(peer:string,endpoint:{host:string;port:number},f:Frame,timeoutMs:number){
+  private async exchange(peer:string,endpoint:{host:string;port:number}|undefined,f:Frame,timeoutMs:number){
     if(!this.identity.trust[peer]) throw new MeshError("UNAUTHENTICATED");
-    const s=tls.connect({...this.options(),...endpoint,servername:undefined,
+    const target=endpoint??this.endpoints.get(peer);if(!target)throw new MeshError("UNAVAILABLE");
+    const s=tls.connect({...this.options(),...target,servername:undefined,
       // Certificate chain verification remains enabled. Identity is checked against the pin before frames.
       checkServerIdentity:()=>undefined});
     this.sockets.add(s);
@@ -155,12 +161,12 @@ export class Mesh {
       return reply;
     } finally {clearTimeout(timer);this.sockets.delete(s);s.destroy();}
   }
-  async send(peer:string,value:Json|Uint8Array,endpoint:{host:string;port:number},opts:{ack?:boolean;timeoutMs?:number}={}){
+  async send(peer:string,value:Json|Uint8Array,endpoint:{host:string;port:number}|undefined=undefined,opts:{ack?:boolean;timeoutMs?:number}={}){
     const reply=await this.exchange(peer,endpoint,frame("MESSAGE",{...payload(value),ack:opts.ack??true}),opts.timeoutMs??10000);
     if(reply && reply.type!=="ACK") throw new MeshError("INVALID_FRAME");
     return reply?.body as {status:"accepted"|"duplicate"}|undefined;
   }
-  async request(peer:string,value:Json|Uint8Array,endpoint:{host:string;port:number},timeoutMs=10000){
+  async request(peer:string,value:Json|Uint8Array,endpoint:{host:string;port:number}|undefined=undefined,timeoutMs=10000){
     const reply=await this.exchange(peer,endpoint,frame("REQUEST",{...payload(value),timeout_ms:timeoutMs}),timeoutMs);
     if(reply?.type!=="RESPONSE") throw new MeshError("INVALID_FRAME");
     return unpack(reply.body);

@@ -51,3 +51,15 @@ and imported Mesh. Installed npm dependency metadata lists MIT, BSD-3-Clause,
 - The first PyPI source upload was rejected due to legacy naming. A normalized
   source archive built with current setuptools was accepted. Release builds
   now require setuptools 77 or newer.
+
+
+## DNS-SD implementation slice
+
+`/tmp/googly23-release-venv/bin/python scripts/test_all.py` passed after the
+DNS-SD codec, SDK API and CLI changes. TypeScript includes two DNS-SD tests.
+Python discovery tests cover the shared vectors, pointer bounds, cache expiry
+and trusted-peer filtering. A local multicast probe observed Python discover a
+Node advertisement on loopback. Loopback is excluded by the Node LAN safety
+filter, so the reverse direction did not pass and is not counted as LAN
+interoperability. No private LAN interface was present. Real LAN and
+cross-platform discovery remain unverified.

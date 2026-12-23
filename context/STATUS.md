@@ -9,13 +9,14 @@ P0 foundation and P1 messaging slice in progress.
 ## Implemented
 - MD-01 partial: local P-256 identities, explicit fingerprint pairing, pins,
   grants and revocation, TLS 1.3 mutual authentication.
+- MD-02 partial: opt-in IPv4 DNS-SD announcement/lookup, private-source validation, bounded peer cache, TTL and trusted-only filtering. Real LAN verification pending.
 - MD-03 partial: JSON/binary messages, ACK, bounded inbox, in-memory dedup,
   request/reply with registered handler.
 - MD-08 partial: Python async and TypeScript ESM SDKs, local profile CLI.
 - MD-17 partial: local wheel, sdist and npm tarball builds.
 
 ## Verification
-See [verification evidence](VERIFICATION_2026-12-23.md). Shared wire fixtures
+See [baseline evidence](VERIFICATION_2026-12-23.md) and [DNS-SD evidence](VERIFICATION_DNS_SD_2026-12-23.md). Shared wire fixtures
 and four language-direction loopback exchanges passed. P0/P1 exit gates remain
 open. No release readiness claim.
 
@@ -30,9 +31,9 @@ open. No release readiness claim.
   stable release gates and subsequent release approvals remain pending.
 
 ## Next actions
-1. Implement bounded session admission and persistent session lifecycle.
-2. Add opt-in DNS-SD discovery in both SDKs with spoof/expiry tests.
-3. Complete CLI/config contracts and expand adversarial and platform coverage.
+1. Test DNS-SD on a real private IPv4 LAN and across OS interfaces.
+2. Implement persistent sessions, bounded handshake admission and reconnect lifecycle.
+3. Continue the P2 events/RPC/file vertical slices with cross-language tests.
 
 ## Public distribution
 
