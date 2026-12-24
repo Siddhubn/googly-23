@@ -1,4 +1,5 @@
 import { Mesh } from '../dist/index.js';
+import { LocalAI } from '../dist/ai.js';
 import readline from 'node:readline';
 const mesh=await Mesh.create({directory:process.argv[2]});
 mesh.onRequest(async (_peer,v,context)=>{
@@ -15,6 +16,12 @@ mesh.registerRpc('test.slow',async (_peer,_v,context)=>new Promise(resolve=>{
 }));
 mesh.registerRpcStream('test.stream',async function*(_peer,value){
   for(let i=0;i<value.count;i++)yield value.vary?{index:i,text:'x'.repeat(i*500)}:{index:i};
+});
+const ai=new LocalAI(mesh);
+ai.registerProvider('local.echo',{
+  models:[{id:'echo.v1',modalities:['text'],streaming:true}],
+  generate:async(_model,messages)=>({text:messages.at(-1).content,finish_reason:'stop'}),
+  generateStream:async function*(_model,messages){for(const word of messages.at(-1).content.split(' '))yield {delta:word};}
 });
 await mesh.start();
 const messages=mesh.messages();
@@ -44,6 +51,9 @@ for await (const line of readline.createInterface({input:process.stdin})) {
     else if(c.op==='streamOpen') {streams.set(c.key,await mesh.invokeStream(c.peer,'test.stream',c.value,c.endpoint));result=true;}
     else if(c.op==='streamNext') result=await streams.get(c.key).next();
     else if(c.op==='streamClose') {await streams.get(c.key).close();streams.delete(c.key);result=true;}
+    else if(c.op==='aiModels') result=await ai.discoverModels(c.peer,c.endpoint);
+    else if(c.op==='aiGenerate') result=await ai.generate(c.peer,c.provider,c.model,c.messages,{},c.endpoint);
+    else if(c.op==='aiStreamOpen') {streams.set(c.key,await ai.generateStream(c.peer,c.provider,c.model,c.messages,{},c.endpoint));result=true;}
     else if(c.op==='activeHandlers') result=mesh.activeHandlers;
     else if(c.op==='receive') result=mesh.receive()??null;
     else if(c.op==='nextMessage') result=(await messages.next()).value??null;

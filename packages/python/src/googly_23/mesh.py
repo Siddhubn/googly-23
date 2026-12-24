@@ -668,6 +668,9 @@ class Mesh:
                         except TimeoutError:
                             await self._write(w,frame("ERROR",dict(code="TIMEOUT",message="Handler deadline",retryable=False),reply_to=f["id"]))
                             return
+                        except MeshError as exc:
+                            await self._write(w,frame("ERROR",dict(code=exc.code,message="Operation failed",retryable=exc.retryable),reply_to=f["id"]))
+                            return
                     finally:
                         self.active_handlers -= 1
                     await self._write(w,frame("RPC_RESULT",dict(value=result),reply_to=f["id"]))

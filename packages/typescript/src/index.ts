@@ -508,8 +508,8 @@ export class Mesh {
         const result=await Promise.race([running,deadline]);
         if(!s.destroyed)await write(s,frame("RPC_RESULT",{value:result},{reply_to:f.id}));
       } catch(error) {
-        if(error instanceof MeshError && error.code==="TIMEOUT" && !s.destroyed)
-          await write(s,frame("ERROR",{code:"TIMEOUT",message:"Handler deadline",retryable:false},{reply_to:f.id}));
+        if(error instanceof MeshError && !s.destroyed)
+          await write(s,frame("ERROR",{code:error.code,message:"Operation failed",retryable:error.retryable},{reply_to:f.id}));
         else throw error;
       } finally {if(timer)clearTimeout(timer);}
       return;
