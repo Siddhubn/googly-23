@@ -7,6 +7,7 @@ import os
 import ssl
 from pathlib import Path
 import tempfile
+import time
 import unittest
 import uuid
 from googly_23 import Mesh
@@ -60,6 +61,56 @@ class Wire(unittest.TestCase):
                         decode(raw)
 
 class Interop(unittest.IsolatedAsyncioTestCase):
+    async def test_file_cancel_progress_and_resume(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source=Path(tmp)/"source";source.mkdir()
+            content=b"lifecycle"*18000
+            (source/"data.bin").write_bytes(content)
+            python_peer=await Mesh(Path(tmp)/"python").start()
+            node_peer=await Node().start(Path(tmp)/"node")
+            python_root=Path(tmp)/"python-inbox";node_root=Path(tmp)/"node-inbox"
+            async def accept(_peer,_manifest):
+                await asyncio.sleep(.2)
+                return True
+            python_peer.configure_inbox("shared",python_root,accept)
+            try:
+                await node_peer.cmd(op="configureInbox",name="shared",root=str(node_root))
+                invitation=node_peer.info["invite"]
+                python_peer.pair(invitation,verified_fingerprint=invitation["cert_sha256"],grants=["file.offer","file.receive:shared"])
+                await node_peer.cmd(op="pair",invite=python_peer.export_invitation(),grants=["file.offer","file.receive:shared"])
+                python_handle=python_peer.start_file_transfer(node_peer.id,source,"shared",endpoint=("127.0.0.1",node_peer.port))
+                await python_handle.cancel()
+                self.assertEqual(python_handle.progress()["stage"],"cancelled")
+                self.assertFalse((node_root/python_handle.transfer_id).exists())
+                completed=await python_peer.send_file(node_peer.id,source,"shared",endpoint=("127.0.0.1",node_peer.port),transfer_id=python_handle.transfer_id)
+                self.assertEqual(completed["status"],"completed")
+                node_id=str(uuid.uuid4())
+                endpoint={"host":"127.0.0.1","port":python_peer.port}
+                self.assertTrue(await node_peer.cmd(op="startFile",key="node",peer=python_peer.id,root=str(source),inbox="shared",endpoint=endpoint,transferId=node_id))
+                self.assertTrue(await node_peer.cmd(op="fileCancel",key="node"))
+                self.assertEqual((await node_peer.cmd(op="fileProgress",key="node"))["stage"],"cancelled")
+                self.assertFalse((python_root/node_id).exists())
+                self.assertEqual((await node_peer.cmd(op="sendFile",peer=python_peer.id,root=str(source),inbox="shared",endpoint=endpoint,transferId=node_id))["status"],"completed")
+                self.assertTrue(await node_peer.cmd(op="startFile",key="node-complete",peer=python_peer.id,root=str(source),inbox="shared",endpoint=endpoint))
+                self.assertEqual((await node_peer.cmd(op="fileWait",key="node-complete"))["status"],"completed")
+                node_progress=await node_peer.cmd(op="fileProgress",key="node-complete")
+                self.assertEqual((node_progress["stage"],node_progress["verifiedBytes"]),("completed",len(content)))
+                second=python_peer.start_file_transfer(node_peer.id,source,"shared",endpoint=("127.0.0.1",node_peer.port))
+                await second.wait()
+                self.assertEqual(second.progress()["verified_bytes"],len(content))
+                self.assertEqual(second.progress()["stage"],"completed")
+                for root in (python_root,node_root):
+                    stale=root/".googly23-staging"/str(uuid.uuid4())
+                    stale.mkdir()
+                    os.utime(stale,(time.time()-90000,time.time()-90000))
+                    if root==python_root:
+                        python_peer.configure_inbox("shared",root,accept)
+                    else:
+                        await node_peer.cmd(op="configureInbox",name="shared",root=str(root))
+                    self.assertFalse(stale.exists())
+            finally:
+                await asyncio.gather(python_peer.close(),node_peer.close())
+
     async def test_agent_task_delegation(self):
         task_type="demo.echo"
         grants=["rpc.invoke:googly-23.agents.list","rpc.invoke:googly-23.tasks.offer",

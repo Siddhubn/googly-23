@@ -45,6 +45,7 @@ const messages=mesh.messages();
 const subscriptions=new Map();
 const streams=new Map();
 const taskHandles=new Map();
+const fileHandles=new Map();
 console.log(JSON.stringify({id:mesh.id,port:mesh.port,invite:mesh.exportInvitation()}));
 for await (const line of readline.createInterface({input:process.stdin})) {
   try {
@@ -58,6 +59,10 @@ for await (const line of readline.createInterface({input:process.stdin})) {
     else if(c.op==='grant') {await mesh.grant(c.peer,c.grants);result=true;}
     else if(c.op==='configureInbox') {await mesh.configureInbox(c.name,c.root,()=>true);result=true;}
     else if(c.op==='sendFile') result=await mesh.sendFile(c.peer,c.root,c.inbox,c.endpoint,c.transferId);
+    else if(c.op==='startFile') {fileHandles.set(c.key,mesh.startFileTransfer(c.peer,c.root,c.inbox,c.endpoint,c.transferId));result=true;}
+    else if(c.op==='fileProgress') result=fileHandles.get(c.key).progress();
+    else if(c.op==='fileWait') result=await fileHandles.get(c.key).wait();
+    else if(c.op==='fileCancel') {await fileHandles.get(c.key).cancel();result=true;}
     else if(c.op==='send') result=await mesh.send(c.peer,c.value,c.endpoint);
     else if(c.op==='sendDetailed') {
       try {result=await mesh.send(c.peer,c.value,c.endpoint);}

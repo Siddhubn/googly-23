@@ -55,16 +55,37 @@ const result = await sender.sendFile(receiverId, "./share", "shared",
   { host, port });
 ```
 
+To monitor or cancel, start a transfer handle:
+
+```python
+transfer = sender.start_file_transfer(receiver_id, "./share", "shared",
+                                      endpoint=(host, port))
+print(transfer.progress())  # verified_bytes and total_bytes
+result = await transfer.wait()
+# await transfer.cancel()  # sends cooperative CANCEL before the next chunk
+```
+
+```ts
+const transfer = sender.startFileTransfer(receiverId, "./share", "shared", { host, port });
+console.log(transfer.progress()); // verifiedBytes and totalBytes
+const result = await transfer.wait();
+// await transfer.cancel();
+```
+
 To resume, pass the same `transfer_id` (Python) or `id` (TypeScript) to
-`send_file` / `sendFile`. Retain that ID locally after a failed call. Receiver
-staging survives a process restart. A new ID starts a new transfer.
+`send_file` / `sendFile` or the start method. Retain that ID locally after a
+failed call. Receiver staging survives a process restart. A new ID starts a
+new transfer. Inbox configuration removes UUID staging directories older than
+24 hours when no transfer is active.
 
 This first transfer slice is limited to Linux validation. Node rejects file
 inbox configuration on other operating systems until path safety is proven.
 The manifest is a single frame (512 KiB max), total reservation is bounded per
 inbox to 1 GiB, and only two incomplete transfers per owner are accepted in
-one inbox. There is no pagination, progress handle, wire CANCEL, staging expiry
-or aggregate quota across inboxes yet. Do not use a shared inbox directory
+one inbox. Cancellation is cooperative between chunks; a full directory may
+finish before a late cancel request. Stale cleanup runs when an inbox is
+configured, not on a background timer. There is no pagination or aggregate
+quota across inboxes yet. Do not use a shared inbox directory
 with other processes running as the same OS user. Published package alphas
 predate this API.
 
