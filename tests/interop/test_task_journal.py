@@ -1,0 +1,87 @@
+"""Worker journal recovery must never repeat an ambiguous handler effect."""
+import asyncio
+import os
+from pathlib import Path
+import tempfile
+import unittest
+import uuid
+
+from googly_23.tasks import Tasks
+from googly_23.mesh import MeshError
+
+
+class FakeMesh:
+    def register_rpc(self, name, handler): pass
+    def advertise(self, card): pass
+    def _allowed(self, peer, grant): return True
+
+
+SCHEMA={"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}
+
+
+class JournalTests(unittest.IsolatedAsyncioTestCase):
+    async def test_lease_loss_fences_result_and_status_renews(self):
+        with tempfile.TemporaryDirectory() as root:
+            tasks=Tasks(FakeMesh(),journal_path=Path(root)/"tasks.json")
+            async def slow(payload, _ctx):
+                await asyncio.sleep(.18)
+                return payload
+            tasks.register_worker("demo.slow",slow,SCHEMA,SCHEMA)
+            async def create():
+                ids={"task_id":str(uuid.uuid4()),"attempt_id":str(uuid.uuid4()),"generation":0}
+                offer={**ids,"type":"demo.slow","payload":{"text":"done"},"deadline_ms":500,
+                       "lease_ms":40,"idempotency_key":ids["task_id"]}
+                await tasks._offer("peer",offer)
+                await tasks._start("peer",ids)
+                return ids
+            lost=await create()
+            await asyncio.sleep(.10)
+            self.assertEqual((await tasks._status("peer",lost))["error"],"LEASE_EXPIRED")
+            renewed=await create()
+            for _ in range(6):
+                await asyncio.sleep(.025)
+                await tasks._status("peer",renewed)
+            await asyncio.sleep(.04)
+            self.assertEqual((await tasks._status("peer",renewed))["state"],"COMPLETED")
+
+    async def test_completed_result_and_idempotency_survive_restart(self):
+        with tempfile.TemporaryDirectory() as root:
+            path=Path(root)/"tasks.json"
+            tasks=Tasks(FakeMesh(),journal_path=path)
+            calls=[]
+            async def echo(payload, _ctx):
+                calls.append(1)
+                return payload
+            tasks.register_worker("demo.echo",echo,SCHEMA,SCHEMA)
+            ids={"task_id":str(uuid.uuid4()),"attempt_id":str(uuid.uuid4()),"generation":0}
+            offer={**ids,"type":"demo.echo","payload":{"text":"hello"},"deadline_ms":10000,
+                   "lease_ms":10000,"idempotency_key":"same"}
+            self.assertEqual(await tasks._offer("peer",offer),{"accepted":True})
+            self.assertEqual(os.stat(path).st_mode & 0o777,0o600)
+            await tasks._start("peer",ids)
+            await tasks.records[ids["task_id"]]["running"]
+            restored=Tasks(FakeMesh(),journal_path=path)
+            restored.register_worker("demo.echo",echo,SCHEMA,SCHEMA)
+            self.assertEqual((await restored._status("peer",ids))["result"],{"text":"hello"})
+            self.assertEqual(await restored._offer("peer",offer),{"accepted":True})
+            self.assertEqual(await restored._start("peer",ids),{"started":True})
+            self.assertEqual(len(calls),1)
+            with self.assertRaises(MeshError) as conflict:
+                await restored._offer("peer",{**offer,"payload":{"text":"changed"}})
+            self.assertEqual(conflict.exception.code,"CONFLICT")
+
+    async def test_running_job_recovers_as_uncertain_without_reexecution(self):
+        with tempfile.TemporaryDirectory() as root:
+            path=Path(root)/"tasks.json"
+            tasks=Tasks(FakeMesh(),journal_path=path)
+            async def echo(payload, _ctx): return payload
+            tasks.register_worker("demo.echo",echo,SCHEMA,SCHEMA)
+            ids={"task_id":str(uuid.uuid4()),"attempt_id":str(uuid.uuid4()),"generation":0}
+            offer={**ids,"type":"demo.echo","payload":{"text":"side effect"},"deadline_ms":10000,
+                   "lease_ms":10000,"idempotency_key":"unsafe"}
+            await tasks._offer("peer",offer)
+            restored=Tasks(FakeMesh(),journal_path=path)
+            restored.register_worker("demo.echo",echo,SCHEMA,SCHEMA)
+            self.assertEqual((await restored._status("peer",ids))["error"],"RECOVERY_UNCERTAIN")
+            self.assertEqual(await restored._offer("peer",offer),{"accepted":False})
+            self.assertEqual(await restored._start("peer",ids),{"started":False})

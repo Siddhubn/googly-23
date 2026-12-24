@@ -219,3 +219,19 @@ automatically replays an unacknowledged message, because receiver acceptance
 may already have occurred. A real 47-second idle test confirmed that Python
 and Node heartbeat traffic keeps both directions alive beyond the 45-second
 receiver idle limit. Full operation multiplexing remains separate work.
+
+## ADR-029: Optional atomic worker journal and poll-renewed leases
+
+Both task workers can use an explicitly configured private JSON snapshot
+journal. Each state transition is atomically replaced and synced before the
+offer/start/cancel acknowledgment. The file is capped at 2 MiB and 128 records;
+no service or database dependency is added. Completed outcomes and idempotency
+keys survive restart. Accepted or running entries become
+`FAILED/RECOVERY_UNCERTAIN`, and a duplicate offer cannot rerun them. This is a
+worker-side safety boundary, not an owner journal or exactly-once guarantee.
+An authenticated status poll renews a bounded lease, while a local watchdog
+expires unattended work and fences its result. Deadline now caps at five
+minutes; lease caps at 30 seconds. External effects remain cooperative and
+cannot be undone when a handler ignores cancellation. A future owner journal,
+callbacks, attempt generations and operator policy are required before safe
+reassignment.
