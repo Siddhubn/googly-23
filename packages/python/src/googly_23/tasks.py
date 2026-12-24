@@ -3,8 +3,13 @@ from __future__ import annotations
 
 import asyncio
 import re
+import stat
 import uuid
 import hashlib
+import json
+import os
+import time
+from pathlib import Path
 from .files import canonical_json
 from .mesh import MeshError, EVENT_ID
 
@@ -51,6 +56,9 @@ class TaskContext:
     @property
     def cancelled(self):
         return self.record["state"] in _TERMINAL
+    @property
+    def lease_valid(self):
+        return self.record["state"]=="RUNNING" and time.monotonic()<self.record["lease_expires"]
     def report_progress(self, progress):
         if type(progress) not in (int,float) or not 0<=progress<=1 or self.cancelled:
             raise MeshError("INVALID_ARGUMENT")
@@ -74,15 +82,70 @@ class TaskHandle:
 
 
 class Tasks:
-    def __init__(self,mesh):
+    def __init__(self,mesh, *, journal_path=None):
         self.mesh=mesh
         self.workers={}
         self.records={}
         self.idempotency={}
+        self.journal_path=Path(journal_path) if journal_path is not None else None
+        if self.journal_path is not None:
+            self._load_journal()
         mesh.register_rpc("googly-23.tasks.offer",self._offer)
         mesh.register_rpc("googly-23.tasks.start",self._start)
         mesh.register_rpc("googly-23.tasks.status",self._status)
         mesh.register_rpc("googly-23.tasks.cancel",self._cancel)
+
+    def _load_journal(self):
+        try:
+            fd=os.open(self.journal_path,os.O_RDONLY | getattr(os,"O_NOFOLLOW",0))
+        except FileNotFoundError:
+            return
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            os.close(fd)
+            raise MeshError("INVALID_ARGUMENT")
+        with os.fdopen(fd,"rb") as stream:
+            raw=stream.read(2_000_001)
+        if len(raw)>2_000_000: raise MeshError("RESOURCE_EXHAUSTED")
+        try:
+            data=json.loads(raw)
+            if data.get("version")!=1 or not isinstance(data.get("records"),list) or len(data["records"])>128:
+                raise ValueError("invalid journal")
+            for entry in data["records"]:
+                if not isinstance(entry,dict) or not all(isinstance(entry.get(k),str) for k in ("task_id","attempt_id","owner","type","digest","idempotency_key","state")):
+                    raise ValueError("invalid record")
+                if not EVENT_ID.fullmatch(entry["task_id"]) or not EVENT_ID.fullmatch(entry["attempt_id"]) or entry.get("generation")!=0 or entry["state"] not in _TERMINAL|{"ACCEPTED","RUNNING"}:
+                    raise ValueError("invalid record")
+                if entry["task_id"] in self.records: raise ValueError("duplicate record")
+                record={**entry,"running":None,"expires":time.monotonic()}
+                if record["state"] not in _TERMINAL:
+                    record["state"]="FAILED";record["error"]="RECOVERY_UNCERTAIN"
+                self.records[record["task_id"]]=record
+                key=(record["owner"],record["type"],record["idempotency_key"])
+                if key in self.idempotency: raise ValueError("duplicate idempotency key")
+                self.idempotency[key]=(record["task_id"],record["digest"])
+        except (ValueError,TypeError,KeyError) as exc:
+            raise MeshError("INVALID_ARGUMENT") from exc
+        self._persist()
+
+    def _persist(self):
+        if self.journal_path is None: return
+        records=[{k:v for k,v in record.items() if k not in {"running","expires","lease_expires"}}
+                 for record in self.records.values()]
+        raw=json.dumps({"version":1,"records":records},sort_keys=True,separators=(",",":"),allow_nan=False).encode()
+        if len(raw)>2_000_000: raise MeshError("RESOURCE_EXHAUSTED")
+        parent=self.journal_path.parent
+        parent.mkdir(mode=0o700,parents=True,exist_ok=True)
+        temporary=parent/(self.journal_path.name+"."+uuid.uuid4().hex+".tmp")
+        fd=os.open(temporary,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+        try:
+            with os.fdopen(fd,"wb") as stream:
+                stream.write(raw);stream.flush();os.fsync(stream.fileno())
+            os.replace(temporary,self.journal_path)
+            directory_fd=os.open(parent,os.O_RDONLY)
+            try: os.fsync(directory_fd)
+            finally: os.close(directory_fd)
+        finally:
+            if temporary.exists(): temporary.unlink()
 
     def register_worker(self, task_type, handler, input_schema, output_schema, *, idempotent=False, agent_id=None):
         if not isinstance(task_type,str) or not 1<=len(task_type)<=128 or not _TYPE.fullmatch(task_type) or task_type in self.workers or not callable(handler) or type(idempotent) is not bool:
@@ -108,7 +171,7 @@ class Tasks:
         if not self.mesh._allowed(peer,"tasks."+action+":"+record["type"]):
             raise MeshError("FORBIDDEN")
         if record["state"]=="ACCEPTED" and asyncio.get_running_loop().time()>record["expires"]:
-            record["state"]="EXPIRED"
+            record["state"]="EXPIRED";self._persist()
         return record
 
     def _prune(self):
@@ -121,6 +184,7 @@ class Tasks:
                 key=(record["owner"],record["type"],record["idempotency_key"])
                 if self.idempotency.get(key,(None,))[0]==task_id:
                     del self.idempotency[key]
+        self._persist()
 
     async def _offer(self, peer, value):
         expected={"task_id","attempt_id","generation","type","payload","deadline_ms","lease_ms","idempotency_key"}
@@ -128,7 +192,7 @@ class Tasks:
             raise MeshError("INVALID_ARGUMENT")
         for key in ("task_id","attempt_id"):
             if not isinstance(value[key],str) or not EVENT_ID.fullmatch(value[key]): raise MeshError("INVALID_ARGUMENT")
-        if type(value["generation"]) is not int or value["generation"]!=0 or type(value["deadline_ms"]) is not int or not 1<=value["deadline_ms"]<=30000 or type(value["lease_ms"]) is not int or not 1<=value["lease_ms"]<=30000 or not isinstance(value["idempotency_key"],str) or not 1<=len(value["idempotency_key"])<=128:
+        if type(value["generation"]) is not int or value["generation"]!=0 or type(value["deadline_ms"]) is not int or not 1<=value["deadline_ms"]<=300000 or type(value["lease_ms"]) is not int or not 1<=value["lease_ms"]<=30000 or not isinstance(value["idempotency_key"],str) or not 1<=len(value["idempotency_key"])<=128:
             raise MeshError("INVALID_ARGUMENT")
         task_type=value["type"]
         if not isinstance(task_type,str) or task_type not in self.workers: raise MeshError("NOT_FOUND")
@@ -150,12 +214,17 @@ class Tasks:
         if previous:
             if previous["owner"]!=peer or previous["digest"]!=payload_digest or previous["attempt_id"]!=value["attempt_id"]:
                 raise MeshError("CONFLICT")
-            return {"accepted":True}
+            return {"accepted":previous["state"] not in {"FAILED","EXPIRED","CANCELLED"}}
         if len(self.records)>=128 or sum(r["owner"]==peer and r["state"] not in _TERMINAL for r in self.records.values())>=32:
             raise MeshError("BUSY",True)
+        now=asyncio.get_running_loop().time()
         record={**value,"owner":peer,"digest":payload_digest,"state":"ACCEPTED","progress":0,
-                "expires":asyncio.get_running_loop().time()+value["deadline_ms"]/1000,"running":None}
+                "expires":now+value["deadline_ms"]/1000,"lease_expires":now+value["lease_ms"]/1000,"running":None}
         self.records[value["task_id"]]=record;self.idempotency[key]=(value["task_id"],payload_digest)
+        try: self._persist()
+        except Exception:
+            del self.records[value["task_id"]];del self.idempotency[key]
+            raise
         return {"accepted":True}
 
     async def _run(self,record):
@@ -174,20 +243,36 @@ class Tasks:
             record["state"]="FAILED";record["error"]=exc.code
         except Exception:
             record["state"]="FAILED";record["error"]="INTERNAL"
+        finally:
+            self._persist()
+
+    async def _watch_lease(self,record):
+        while record["state"]=="RUNNING":
+            remaining=min(record["expires"],record["lease_expires"])-asyncio.get_running_loop().time()
+            if remaining<=0:
+                record["state"]="EXPIRED"
+                record["error"]="LEASE_EXPIRED" if record["lease_expires"]<=record["expires"] else "TIMEOUT"
+                self._persist()
+                record["running"].cancel()
+                return
+            await asyncio.sleep(min(remaining,.5))
 
     async def _start(self,peer,value):
         if not isinstance(value,dict) or set(value)!={"task_id","attempt_id","generation"}: raise MeshError("INVALID_ARGUMENT")
         record=self._record(peer,value,"submit")
         if record["state"]=="ACCEPTED":
             if asyncio.get_running_loop().time()>record["expires"]:
-                record["state"]="EXPIRED";raise MeshError("TIMEOUT")
+                record["state"]="EXPIRED";self._persist();raise MeshError("TIMEOUT")
             if sum(r["state"]=="RUNNING" for r in self.records.values())>=4: raise MeshError("BUSY",True)
-            record["state"]="RUNNING";record["running"]=asyncio.create_task(self._run(record))
+            record["state"]="RUNNING";self._persist();record["running"]=asyncio.create_task(self._run(record))
+            asyncio.create_task(self._watch_lease(record))
         return {"started":record["state"] in {"RUNNING","COMPLETED"}}
 
     async def _status(self,peer,value):
         if not isinstance(value,dict) or set(value)!={"task_id","attempt_id","generation"}: raise MeshError("INVALID_ARGUMENT")
         record=self._record(peer,value,"status")
+        if record["state"]=="RUNNING" and asyncio.get_running_loop().time()<record["lease_expires"]:
+            record["lease_expires"]=min(record["expires"],asyncio.get_running_loop().time()+record["lease_ms"]/1000)
         result={"state":record["state"],"progress":record["progress"]}
         for key in ("result","error"):
             if key in record: result[key]=record[key]
@@ -198,6 +283,7 @@ class Tasks:
         record=self._record(peer,value,"cancel")
         if record["state"] not in _TERMINAL:
             record["state"]="CANCELLED"
+            self._persist()
             if record["running"]: record["running"].cancel()
         return {"accepted":True}
 

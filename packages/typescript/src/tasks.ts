@@ -1,15 +1,17 @@
 /** Optional bounded registered task transport; no remote code execution. */
 import { createHash, randomUUID } from "node:crypto";
+import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeSync } from "node:fs";
+import { dirname, basename, join } from "node:path";
 import { canonicalJson } from "./files.js";
 import { Mesh, MeshError, type Json } from "./index.js";
 
 export type Schema={type:"object"|"array"|"string"|"integer"|"boolean"|"null";
   properties?:Record<string,Schema>;required?:string[];additionalProperties?:boolean;
   items?:Schema;maxLength?:number;maxItems?:number;minimum?:number;maximum?:number};
-export interface TaskContext {signal:AbortSignal;reportProgress:(value:number)=>void}
+export interface TaskContext {signal:AbortSignal;reportProgress:(value:number)=>void;leaseValid:()=>boolean}
 type Worker={handler:(payload:Json,context:TaskContext)=>Promise<Json>;input:Schema;output:Schema;idempotent:boolean;agentId?:string};
 type RecordState={task_id:string;attempt_id:string;generation:0;type:string;payload:Json;owner:string;digest:string;
-  idempotency_key:string;state:string;progress:number;expires:number;controller?:AbortController;result?:Json;error?:string};
+  idempotency_key:string;state:string;progress:number;expires:number;leaseExpires:number;lease_ms:number;controller?:AbortController;result?:Json;error?:string};
 const taskType=/^[a-z0-9_-]+(?:\.[a-z0-9_-]+)*$/;
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const terminal=new Set(["COMPLETED","FAILED","CANCELLED","EXPIRED"]);
@@ -56,11 +58,52 @@ export class Tasks {
   private records=new Map<string,RecordState>();
   private idempotency=new Map<string,{taskId:string;digest:string}>();
   private active=0;
-  constructor(public mesh:Mesh){
+  constructor(public mesh:Mesh,private journalPath?:string){
+    if(journalPath)this.loadJournal();
     mesh.registerRpc("googly-23.tasks.offer",(peer,value)=>this.offer(peer,value));
     mesh.registerRpc("googly-23.tasks.start",(peer,value)=>this.start(peer,value));
     mesh.registerRpc("googly-23.tasks.status",(peer,value)=>this.status(peer,value));
     mesh.registerRpc("googly-23.tasks.cancel",(peer,value)=>this.cancel(peer,value));
+  }
+  private loadJournal(){
+    if(!this.journalPath||!existsSync(this.journalPath))return;
+    let data:unknown;
+    try{if(!lstatSync(this.journalPath).isFile())throw Error();const raw=readFileSync(this.journalPath,{flag:"r"});if(raw.length>2_000_000)throw Error();data=JSON.parse(raw.toString());}
+    catch{throw new MeshError("INVALID_ARGUMENT");}
+    if(!data||typeof data!=="object"||Array.isArray(data))throw new MeshError("INVALID_ARGUMENT");
+    const journal=data as {version?:number;records?:RecordState[]};
+    if(journal.version!==1||!Array.isArray(journal.records)||journal.records.length>128)throw new MeshError("INVALID_ARGUMENT");
+    for(const entry of journal.records){
+      if(!entry||typeof entry!=="object"||typeof entry.task_id!=="string"||!uuid.test(entry.task_id)||
+        typeof entry.attempt_id!=="string"||!uuid.test(entry.attempt_id)||entry.generation!==0||
+        typeof entry.owner!=="string"||typeof entry.type!=="string"||typeof entry.digest!=="string"||
+        typeof entry.idempotency_key!=="string"||typeof entry.state!=="string"||
+        ![...terminal,"ACCEPTED","RUNNING"].includes(entry.state)||this.records.has(entry.task_id))throw new MeshError("INVALID_ARGUMENT");
+      const key=entry.owner+":"+entry.type+":"+entry.idempotency_key;
+      if(this.idempotency.has(key))throw new MeshError("INVALID_ARGUMENT");
+      const recovered={...entry,expires:Date.now(),leaseExpires:Date.now()};
+      if(!terminal.has(recovered.state)){recovered.state="FAILED";recovered.error="RECOVERY_UNCERTAIN";}
+      this.records.set(entry.task_id,recovered);this.idempotency.set(key,{taskId:entry.task_id,digest:entry.digest});
+    }
+    this.persist();
+  }
+  private persist(){
+    if(!this.journalPath)return;
+    const records=[...this.records.values()].map(({controller:_,expires:__,leaseExpires:___,...record})=>record);
+    const raw=Buffer.from(JSON.stringify({version:1,records}));
+    if(raw.length>2_000_000)throw new MeshError("RESOURCE_EXHAUSTED");
+    const parent=dirname(this.journalPath);mkdirSync(parent,{recursive:true,mode:0o700});
+    const temporary=join(parent,basename(this.journalPath)+"."+randomUUID()+".tmp");
+    const fd=openSync(temporary,"wx",0o600);
+    try{
+      for(let offset=0;offset<raw.length;)offset+=writeSync(fd,raw,offset);
+      fsyncSync(fd);closeSync(fd);
+      renameSync(temporary,this.journalPath);
+      const dir=openSync(parent,"r");try{fsyncSync(dir);}finally{closeSync(dir);}
+    }finally{
+      try{closeSync(fd);}catch{}
+      if(existsSync(temporary))unlinkSync(temporary);
+    }
   }
   registerWorker(type:string,handler:(payload:Json,context:TaskContext)=>Promise<Json>,input:Schema,output:Schema,
     options:{idempotent?:boolean;agentId?:string}={}){
@@ -76,7 +119,7 @@ export class Tasks {
     const record=this.records.get(v.task_id);
     if(!record||record.owner!==peer||record.attempt_id!==v.attempt_id||record.generation!==v.generation)throw new MeshError("NOT_FOUND");
     if(!this.mesh.allowed(peer,"tasks."+action+":"+record.type))throw new MeshError("FORBIDDEN");
-    if(record.state==="ACCEPTED"&&Date.now()>record.expires)record.state="EXPIRED";
+    if(record.state==="ACCEPTED"&&Date.now()>record.expires){record.state="EXPIRED";this.persist();}
     return record;
   }
   private prune(){
@@ -89,13 +132,14 @@ export class Tasks {
         if(this.idempotency.get(key)?.taskId===id)this.idempotency.delete(key);
       }
     }
+    this.persist();
   }
   private async offer(peer:string,value:Json):Promise<Json>{
     if(!value||typeof value!=="object"||Array.isArray(value))throw new MeshError("INVALID_ARGUMENT");
     const v=value as Record<string,Json>,keys=Object.keys(v).filter(k=>k!=="agent_id").sort().join(",");
     if(keys!=="attempt_id,deadline_ms,generation,idempotency_key,lease_ms,payload,task_id,type"||
       typeof v.task_id!=="string"||!uuid.test(v.task_id)||typeof v.attempt_id!=="string"||!uuid.test(v.attempt_id)||v.generation!==0||
-      !Number.isSafeInteger(v.deadline_ms)||(v.deadline_ms as number)<1||(v.deadline_ms as number)>30000||
+      !Number.isSafeInteger(v.deadline_ms)||(v.deadline_ms as number)<1||(v.deadline_ms as number)>300000||
       !Number.isSafeInteger(v.lease_ms)||(v.lease_ms as number)<1||(v.lease_ms as number)>30000||
       typeof v.idempotency_key!=="string"||v.idempotency_key.length<1||v.idempotency_key.length>128)throw new MeshError("INVALID_ARGUMENT");
     const type=v.type;if(typeof type!=="string")throw new MeshError("INVALID_ARGUMENT");
@@ -112,19 +156,27 @@ export class Tasks {
     const existing=this.idempotency.get(key);
     if(existing&&(existing.taskId!==v.task_id||existing.digest!==digest))throw new MeshError("CONFLICT");
     const previous=this.records.get(v.task_id);
-    if(previous){if(previous.owner!==peer||previous.digest!==digest||previous.attempt_id!==v.attempt_id)throw new MeshError("CONFLICT");return {accepted:true};}
+    if(previous){if(previous.owner!==peer||previous.digest!==digest||previous.attempt_id!==v.attempt_id)throw new MeshError("CONFLICT");return {accepted:!["FAILED","EXPIRED","CANCELLED"].includes(previous.state)};}
     if(this.records.size>=128||[...this.records.values()].filter(r=>r.owner===peer&&!terminal.has(r.state)).length>=32)throw new MeshError("BUSY",true);
     this.records.set(v.task_id,{task_id:v.task_id,attempt_id:v.attempt_id,generation:0,type,payload:v.payload,owner:peer,digest,
-      idempotency_key:v.idempotency_key,state:"ACCEPTED",progress:0,expires:Date.now()+Number(v.deadline_ms)});
+      idempotency_key:v.idempotency_key,state:"ACCEPTED",progress:0,expires:Date.now()+Number(v.deadline_ms),
+      leaseExpires:Date.now()+Number(v.lease_ms),lease_ms:Number(v.lease_ms)});
     this.idempotency.set(key,{taskId:v.task_id,digest});
+    try{this.persist();}catch(error){this.records.delete(v.task_id);this.idempotency.delete(key);throw error;}
     return {accepted:true};
   }
   private async run(record:RecordState,worker:Worker){
     const controller=record.controller!,remaining=Math.max(1,record.expires-Date.now());
-    const timer=setTimeout(()=>{if(record.state==="RUNNING"){record.state="EXPIRED";record.error="TIMEOUT";}controller.abort();},remaining);
+    const timer=setInterval(()=>{
+      if(record.state!=="RUNNING")return;
+      if(Date.now()>=Math.min(record.expires,record.leaseExpires)){
+        record.state="EXPIRED";record.error=Date.now()>=record.expires?"TIMEOUT":"LEASE_EXPIRED";
+        this.persist();controller.abort();
+      }
+    },Math.min(250,remaining,Math.max(1,record.lease_ms)));
     try {
       if(!this.mesh.allowed(record.owner,"tasks.submit:"+record.type))throw new MeshError("FORBIDDEN");
-      const result=await worker.handler(record.payload,{signal:controller.signal,reportProgress:value=>{
+      const result=await worker.handler(record.payload,{signal:controller.signal,leaseValid:()=>record.state==="RUNNING"&&Date.now()<record.leaseExpires,reportProgress:value=>{
         if(typeof value!=="number"||!Number.isFinite(value)||value<0||value>1||terminal.has(record.state))throw new MeshError("INVALID_ARGUMENT");
         record.progress=value;
       }});
@@ -136,15 +188,15 @@ export class Tasks {
         record.state=controller.signal.aborted?"EXPIRED":"FAILED";
         record.error=controller.signal.aborted?"TIMEOUT":error instanceof MeshError?error.code:"INTERNAL";
       }
-    }finally{clearTimeout(timer);this.active--;}
+    }finally{clearTimeout(timer);this.active--;this.persist();}
   }
   private async start(peer:string,value:Json):Promise<Json>{
     if(!value||typeof value!=="object"||Array.isArray(value)||Object.keys(value).sort().join(",")!=="attempt_id,generation,task_id")throw new MeshError("INVALID_ARGUMENT");
     const record=this.getRecord(peer,value,"submit");
     if(record.state==="ACCEPTED"){
-      if(Date.now()>record.expires){record.state="EXPIRED";throw new MeshError("TIMEOUT");}
+      if(Date.now()>record.expires){record.state="EXPIRED";this.persist();throw new MeshError("TIMEOUT");}
       if(this.active>=4)throw new MeshError("BUSY",true);
-      record.state="RUNNING";record.controller=new AbortController();this.active++;
+      record.state="RUNNING";this.persist();record.controller=new AbortController();this.active++;
       void this.run(record,this.workers.get(record.type)!);
     }
     return {started:record.state==="RUNNING"||record.state==="COMPLETED"};
@@ -152,13 +204,14 @@ export class Tasks {
   private async status(peer:string,value:Json):Promise<Json>{
     if(!value||typeof value!=="object"||Array.isArray(value)||Object.keys(value).sort().join(",")!=="attempt_id,generation,task_id")throw new MeshError("INVALID_ARGUMENT");
     const r=this.getRecord(peer,value,"status");
+    if(r.state==="RUNNING"&&Date.now()<r.leaseExpires)r.leaseExpires=Math.min(r.expires,Date.now()+r.lease_ms);
     return {state:r.state,progress:r.progress,...(r.result!==undefined?{result:r.result}:{}),...(r.error?{error:r.error}:{})};
   }
   private async cancel(peer:string,value:Json):Promise<Json>{
     if(!value||typeof value!=="object"||Array.isArray(value)||Object.keys(value).sort().join(",")!=="attempt_id,generation,reason,task_id"||
       typeof (value as Record<string,Json>).reason!=="string"||((value as Record<string,Json>).reason as string).length>128)throw new MeshError("INVALID_ARGUMENT");
     const r=this.getRecord(peer,value,"cancel");
-    if(!terminal.has(r.state)){r.state="CANCELLED";r.controller?.abort();}
+    if(!terminal.has(r.state)){r.state="CANCELLED";this.persist();r.controller?.abort();}
     return {accepted:true};
   }
   async submit(peer:string,type:string,payload:Json,options:{endpoint?:{host:string;port:number};deadlineMs?:number;agentId?:string;idempotencyKey?:string}={}){

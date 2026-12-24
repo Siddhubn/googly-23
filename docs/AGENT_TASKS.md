@@ -57,8 +57,22 @@ decisions on each peer.
 
 The caller obtains a handle from `agents.delegate(...)`, then awaits
 `handle.wait()` or `handle.cancel()`. Results are data, never trusted
-instructions. This first slice uses memory-only state, a 30-second task
-deadline ceiling, a restricted schema subset, and one generation per task.
-It has no durable lease renewal, worker callbacks, retries, reassignment,
-approval tokens or remote shell. Published package alphas predate these
-optional modules.
+instructions. For a long running task, keep polling `status()` or `wait()`:
+each authenticated status call renews its worker lease. The deadline may be
+up to five minutes; the lease is at most 30 seconds. A handler should check
+`context.lease_valid` (Python) or `context.leaseValid()` (TypeScript) before
+an external side effect, and cooperate with cancellation.
+
+For optional worker recovery, create `Tasks(mesh, journal_path=path)` in
+Python or `new Tasks(mesh, path)` in TypeScript. The journal is a private,
+atomically replaced JSON file; choose a path inside the peer's private
+profile and run one worker process per journal. Accepted or running tasks
+found after a restart become `FAILED` with `RECOVERY_UNCERTAIN`; completed
+results and idempotency conflicts survive. No handler is replayed after an
+uncertain restart. The journal stores payloads and results, so protect its
+directory as sensitive local data. The default remains memory only.
+
+This slice still has one generation per task and no owner journal, worker
+callbacks, reassignment, automatic retries, approval tokens or remote shell.
+It does not guarantee exactly once effects. Published package alphas predate
+these optional modules.
