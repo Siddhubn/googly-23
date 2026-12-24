@@ -80,6 +80,7 @@ See [security architecture](context/SECURITY.md) and the
 
 - [Try the 13-feature local quickstart](docs/GETTING_STARTED.md) using either Python or Node.
 - [Send to several trusted peers](docs/MESSAGING.md) using bounded broadcast fanout in either SDK.
+- [Keep an authenticated message session open](docs/SESSIONS.md) and reconnect explicitly.
 - [Subscribe to local topic events](docs/EVENTS.md) over authenticated Python or Node peers.
 - [Advertise and list trusted capabilities](docs/CAPABILITIES.md) in either SDK.
 - [Use JSON streaming RPC](docs/STREAMING_RPC.md) with bounded credits and cancellation in current source.

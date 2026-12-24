@@ -261,6 +261,7 @@ export class Mesh {
   private capabilityMap=new Map<string,Capability>();
   private subscriptions=new Map<string,Map<tls.TLSSocket,string>>();
   private sessions=new Map<string,MessageSession>();
+  private connecting=new Map<string,Promise<MessageSession>>();
   private inboundSessions=new Map<string,tls.TLSSocket>();
   private fileInboxes=new Map<string,{root:string;accept:(peer:string,manifest:FileManifest)=>boolean|Promise<boolean>}>();
   private fileActive=new Set<string>();
@@ -331,6 +332,7 @@ export class Mesh {
   }
   async close(){
     this.closed=true;
+    for(const pending of this.connecting.values())void pending.then(session=>session.abort(),()=>{});
     for(const wake of this.messageWaiters)wake();
     this.messageWaiters.clear();
     this.discovery?.close();this.discovery=undefined;
@@ -376,6 +378,24 @@ export class Mesh {
   async connect(peer:string,endpoint?:{host:string;port:number},timeoutMs=10000):Promise<MessageSession>{
     const existing=this.sessions.get(peer);
     if(existing && !existing.isClosed)return existing;
+    if(this.closed||!this.server)throw new MeshError("UNAVAILABLE");
+    const pending=this.connecting.get(peer);
+    if(pending)return pending;
+    const created=this.openSession(peer,endpoint,timeoutMs);
+    this.connecting.set(peer,created);
+    void created.then(()=>{if(this.connecting.get(peer)===created)this.connecting.delete(peer);},
+      ()=>{if(this.connecting.get(peer)===created)this.connecting.delete(peer);});
+    return created;
+  }
+  async disconnect(peer:string){
+    const pending=this.connecting.get(peer);
+    if(pending){try{await pending;}catch{}}
+    await this.sessions.get(peer)?.close();
+  }
+  async reconnect(peer:string,endpoint?:{host:string;port:number},timeoutMs=10000){
+    await this.disconnect(peer);return this.connect(peer,endpoint,timeoutMs);
+  }
+  private async openSession(peer:string,endpoint?:{host:string;port:number},timeoutMs=10000):Promise<MessageSession>{
     if(!this.allowedPeer(peer))throw new MeshError("UNAUTHENTICATED");
     const target=endpoint??this.endpoints.get(peer);if(!target)throw new MeshError("UNAVAILABLE");
     const socket=tls.connect({...this.options(),...target,servername:undefined,checkServerIdentity:()=>undefined});

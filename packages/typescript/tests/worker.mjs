@@ -52,7 +52,9 @@ for await (const line of readline.createInterface({input:process.stdin})) {
     const c=JSON.parse(line); let result;
     if(c.op==='pair') result=await mesh.pair(c.invite,{verifiedFingerprint:c.invite.cert_sha256,grants:c.grants});
     else if(c.op==='connect') {await mesh.connect(c.peer,c.endpoint);result=true;}
+    else if(c.op==='connectMany') {const all=await Promise.all(Array.from({length:8},()=>mesh.connect(c.peer,c.endpoint)));result=all.every(session=>session===all[0]);}
     else if(c.op==='disconnect') {await mesh.sessions.get(c.peer)?.close();result=true;}
+    else if(c.op==='reconnect') {await mesh.reconnect(c.peer,c.endpoint);result=true;}
     else if(c.op==='ping') {await mesh.sessions.get(c.peer).ping();result=true;}
     else if(c.op==='sessionCount') result=mesh.inboundSessions.size;
     else if(c.op==='discover') result=await mesh.discover({timeoutMs:c.timeoutMs??1000});

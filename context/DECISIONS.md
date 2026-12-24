@@ -208,3 +208,14 @@ and retains verified staging for a later same-owner resume. An already
 completed transfer is not reversed. On inbox configuration, both SDKs remove
 inactive UUID staging directories whose directory mtime is older than 24
 hours. No background sweeper runs, and aggregate profile quota remains open.
+
+## ADR-028: Coalesced connect and explicit safe reconnect
+
+Each SDK keeps one in-flight session opening per peer, so concurrent connect
+callers receive the same authenticated channel. Python shields the shared
+opening task from one caller's cancellation. Explicit disconnect closes the
+channel; reconnect performs a new TLS, HELLO and PING handshake. Neither API
+automatically replays an unacknowledged message, because receiver acceptance
+may already have occurred. A real 47-second idle test confirmed that Python
+and Node heartbeat traffic keeps both directions alive beyond the 45-second
+receiver idle limit. Full operation multiplexing remains separate work.
