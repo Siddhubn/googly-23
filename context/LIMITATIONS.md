@@ -21,6 +21,12 @@ MeshError mapping; callers may encounter runtime-specific exceptions there.
 RPC handlers are limited to eight concurrent calls per receiver and observe a
 receiver deadline. Node handlers must honor the supplied AbortSignal for prompt
 resource release; a handler that never settles keeps its slot occupied.
+JSON RPC streams use a dedicated TLS connection per stream, with one DATA frame
+per consumer credit and a 64 KiB encoded frame cap. Cancellation is cooperative;
+handlers must stop their own external work. Binary streams, multiplexed streams,
+schema validation and durable progress are not implemented. A Node stream
+handler that never resolves its iterator step can retain a handler slot after
+the socket deadline until that step settles.
 The same cap and deadline now apply to request/reply handlers. Neither API
 currently supports wire cancellation or automatic safe retry.
 Capabilities can be advertised and listed, with availability and metadata,

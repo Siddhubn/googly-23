@@ -82,6 +82,7 @@ See [security architecture](context/SECURITY.md) and the
 - [Send to several trusted peers](docs/MESSAGING.md) using bounded broadcast fanout in either SDK.
 - [Subscribe to local topic events](docs/EVENTS.md) over authenticated Python or Node peers.
 - [Advertise and list trusted capabilities](docs/CAPABILITIES.md) in either SDK.
+- [Use JSON streaming RPC](docs/STREAMING_RPC.md) with bounded credits and cancellation in current source.
 - [Watch the 29-second source feature tour](docs/demo.mp4).
 - [Optional video-generation prompt](docs/VIDEO_GENERATION_PROMPT.md) for a narrated version.
 - [Watch the 15-second plain-language demo](docs/everyday-demo-15s.mp4) and use the [prompt for everyone](docs/VIDEO_PROMPT_FOR_EVERYONE.md) for a narrated, translatable explainer.

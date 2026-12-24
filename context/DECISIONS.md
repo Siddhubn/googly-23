@@ -141,3 +141,13 @@ checks and deduplication run on every message, so grant changes take effect
 without a reconnect. Other operations retain their existing one-shot channels
 until multiplexing, cancellation and backpressure are implemented. No wire
 schema changed.
+
+## ADR-022: Pull-driven JSON RPC streams
+
+Registered streaming RPCs run on a dedicated authenticated connection. The
+receiver advertises a stream ID, and each consumer pull issues byte credit.
+The sender waits for credit and rechecks the grant before advancing the handler
+iterator, then accounts for the encoded frame length. A 256 KiB outstanding
+credit ceiling and 64 KiB DATA frame cap bound buffering. CANCEL targets the
+original request ID and is cooperative; stream END carries terminal status.
+This isolates stream lifecycle while full session multiplexing remains open.

@@ -1,4 +1,4 @@
-"""Authenticated local TCP peer. Connections are scoped to an operation."""
+"""Authenticated local TCP peer with bounded operation and message sessions."""
 import asyncio
 import base64
 import ssl
@@ -11,7 +11,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 from .identity import Identity, digest
 from .discovery import Discovery
-from .wire import encode, read_frame, MAX
+from .wire import encode, read_frame, read_frame_sized, MAX
 
 class MeshError(Exception):
     def __init__(self, code, retryable=False, request_id=None):
@@ -219,6 +219,78 @@ class MessageSession:
         except Exception:
             pass
 
+class RpcStream:
+    """A pull-driven, credit-controlled RPC response stream."""
+    def __init__(self, mesh, peer, request_id, stream_id, reader, writer, timeout):
+        self.mesh, self.peer, self.request_id, self.stream_id = mesh, peer, request_id, stream_id
+        self.reader, self.writer, self.timeout = reader, writer, timeout
+        self.seq = 0
+        self.last_size = 0
+        self.closed = False
+        self.reading = False
+    def __aiter__(self):
+        return self
+    async def __anext__(self):
+        if self.closed:
+            raise StopAsyncIteration
+        if self.reading:
+            raise MeshError("CONFLICT")
+        self.reading = True
+        try:
+            if self.last_size:
+                await self.mesh._write(self.writer,frame("STREAM_CREDIT",{"bytes":self.last_size},stream=self.stream_id))
+                self.last_size = 0
+            async with asyncio.timeout(self.timeout):
+                incoming, size = await read_frame_sized(self.reader)
+            if incoming.get("stream") != self.stream_id or incoming.get("seq") != self.seq or "reply_to" in incoming:
+                raise MeshError("INVALID_FRAME")
+            if incoming["type"] == "STREAM_END":
+                body = incoming["body"]
+                if body == {"status":"ok"}:
+                    await self.close(cancel=False)
+                    raise StopAsyncIteration
+                if set(body) == {"status","error"} and body["status"] == "error":
+                    error = remote_error({"body":body["error"],"reply_to":self.request_id})
+                    await self.close(cancel=False)
+                    raise error
+                raise MeshError("INVALID_FRAME")
+            if incoming["type"] != "STREAM_DATA" or set(incoming["body"]) != {"data"} or size > 262144:
+                raise MeshError("INVALID_FRAME")
+            self.seq += 1
+            self.last_size = size
+            return incoming["body"]["data"]
+        except StopAsyncIteration:
+            raise
+        except TimeoutError as exc:
+            await self.close(cancel=False)
+            raise MeshError("TIMEOUT") from exc
+        except BaseException:
+            await self.close(cancel=False)
+            raise
+        finally:
+            self.reading = False
+    async def close(self, *, cancel=True):
+        if self.closed:
+            return
+        self.closed = True
+        if cancel and not self.reading and not self.writer.is_closing():
+            try:
+                async with asyncio.timeout(2):
+                    await self.mesh._write(self.writer,frame("CANCEL",{"target":self.request_id}))
+                    await read_frame(self.reader)
+            except Exception:
+                pass
+        self.writer.close()
+        self.mesh.active.discard(self.writer)
+        try:
+            await self.writer.wait_closed()
+        except Exception:
+            pass
+    async def __aenter__(self):
+        return self
+    async def __aexit__(self, *_):
+        await self.close()
+
 class Mesh:
     def __init__(self, directory, *, host="127.0.0.1", port=0, lan=False):
         if not lan and host not in ("127.0.0.1", "::1"):
@@ -241,6 +313,7 @@ class Mesh:
         self.handler = None
         self.capabilities_registry = {}
         self.rpc_handlers = {}
+        self.rpc_stream_handlers = {}
         self.active_handlers = 0
         self.active = set()
         self.seen = OrderedDict()
@@ -472,6 +545,47 @@ class Mesh:
         finally:
             if self.inbound_sessions.get(peer) is writer:
                 del self.inbound_sessions[peer]
+    async def _serve_rpc_stream(self, peer, reader, writer, request, handler, deadline_ms):
+        stream_id = str(uuid.uuid4())
+        await self._write(writer,frame("STREAM_OPEN",{"kind":"json"},reply_to=request["id"],stream=stream_id))
+        seq = 0
+        credit_balance = 0
+        try:
+            async with asyncio.timeout(deadline_ms/1000):
+                iterator = handler(peer, request["body"]["params"])
+                if not hasattr(iterator,"__aiter__"):
+                    raise MeshError("INTERNAL")
+                try:
+                    while True:
+                        control = await read_frame(reader)
+                        if control["type"] == "CANCEL" and control["body"] == {"target":request["id"]}:
+                            await self._write(writer,frame("ACK",{"status":"accepted"},reply_to=control["id"]))
+                            return
+                        if control["type"] != "STREAM_CREDIT" or control.get("stream") != stream_id or "reply_to" in control or "seq" in control or set(control["body"]) != {"bytes"} or type(control["body"]["bytes"]) is not int or not 1 <= control["body"]["bytes"] <= 262144:
+                            raise MeshError("INVALID_FRAME")
+                        credit_balance += control["body"]["bytes"]
+                        if credit_balance > 262144:
+                            raise MeshError("INVALID_FRAME")
+                        if not self._allowed(peer,"rpc.invoke:"+request["body"]["method"]):
+                            raise MeshError("FORBIDDEN")
+                        try:
+                            value = await anext(iterator)
+                        except StopAsyncIteration:
+                            await self._write(writer,frame("STREAM_END",{"status":"ok"},stream=stream_id,seq=seq))
+                            return
+                        data = frame("STREAM_DATA",{"data":value},stream=stream_id,seq=seq)
+                        size = len(encode(data))-4
+                        if size > credit_balance or size > 65536:
+                            raise MeshError("RESOURCE_EXHAUSTED")
+                        await self._write(writer,data)
+                        credit_balance -= size
+                        seq += 1
+                finally:
+                    if hasattr(iterator,"aclose"):
+                        await iterator.aclose()
+        except Exception as exc:
+            code = exc.code if isinstance(exc,MeshError) else "TIMEOUT" if isinstance(exc,TimeoutError) else "INVALID_ARGUMENT" if isinstance(exc,(ValueError,TypeError)) else "INTERNAL"
+            await self._write(writer,frame("STREAM_END",{"status":"error","error":{"code":code,"message":"Stream failed","retryable":False}},stream=stream_id,seq=seq))
     async def _accept(self, r, w):
         if len(self.active) >= 32:
             w.close()
@@ -530,9 +644,10 @@ class Mesh:
                     await self._write(w,frame("CAP_RESULT",dict(items=items),reply_to=f["id"]))
                     return
                 if kind == "RPC_REQUEST":
-                    if set(b) != {"method","params","timeout_ms","streaming"} or b["streaming"] is not False:
+                    if set(b) != {"method","params","timeout_ms","streaming"} or type(b["streaming"]) is not bool:
                         raise ValueError("body")
-                    method=b["method"]; ms=b["timeout_ms"]; handler=self.rpc_handlers.get(method)
+                    method=b["method"]; ms=b["timeout_ms"]
+                    handler=(self.rpc_stream_handlers if b["streaming"] else self.rpc_handlers).get(method)
                     if type(ms) is not int or not 1 <= ms <= 120000:
                         raise ValueError("timeout")
                     if not handler:
@@ -544,6 +659,9 @@ class Mesh:
                     admission.reschedule(asyncio.get_running_loop().time()+ms/1000+5)
                     self.active_handlers += 1
                     try:
+                        if b["streaming"]:
+                            await self._serve_rpc_stream(peer,r,w,f,handler,ms)
+                            return
                         try:
                             async with asyncio.timeout(ms/1000):
                                 result=await handler(peer,b["params"])
@@ -623,6 +741,12 @@ class Mesh:
         self.advertise({"name":method,"version":version,"description":description,
                         "streaming":False,"available":True})
         self.rpc_handlers[method]=handler
+    def register_rpc_stream(self, method, handler, *, version="1", description=""):
+        if method in self.capabilities_registry:
+            raise ValueError("method")
+        self.advertise({"name":method,"version":version,"description":description,
+                        "streaming":True,"available":True})
+        self.rpc_stream_handlers[method]=handler
     def advertise(self, capability):
         """Publish bounded local metadata to peers granted capability.list."""
         item = validate_capability(capability)
@@ -652,6 +776,32 @@ class Mesh:
         if reply["type"]!="RPC_RESULT" or set(reply["body"])!={"value"}:
             raise MeshError("INVALID_FRAME")
         return reply["body"]["value"]
+    async def invoke_stream(self, peer, method, params, *, endpoint=None, timeout=10):
+        if peer not in self.identity.trust or self.identity.trust[peer]["blocked"]:
+            raise MeshError("UNAUTHENTICATED")
+        host, port = endpoint or self.endpoints[peer]
+        reader, writer = await asyncio.open_connection(host,port,ssl=self._context(False),server_hostname="googly-23",ssl_handshake_timeout=5)
+        self.active.add(writer)
+        try:
+            async with asyncio.timeout(timeout):
+                self._peer(writer,peer)
+                await self._hello(reader,writer,peer)
+                request=frame("RPC_REQUEST",{"method":method,"params":params,"timeout_ms":min(120000,max(1,int(timeout*1000))),"streaming":True})
+                await self._write(writer,request)
+                reply=await read_frame(reader)
+            if reply.get("reply_to") != request["id"]:
+                raise MeshError("INVALID_FRAME")
+            if reply["type"] == "ERROR":
+                raise remote_error(reply)
+            if reply["type"] != "STREAM_OPEN" or reply["body"] != {"kind":"json"} or not reply.get("stream") or "seq" in reply:
+                raise MeshError("INVALID_FRAME")
+            stream=RpcStream(self,peer,request["id"],reply["stream"],reader,writer,timeout)
+            await self._write(writer,frame("STREAM_CREDIT",{"bytes":262144},stream=reply["stream"]))
+            return stream
+        except BaseException:
+            self.active.discard(writer)
+            writer.close()
+            raise
     async def send(self, peer, value, *, endpoint=None, ack=True, timeout=10):
         session = self.sessions.get(peer)
         if session and not session.closed and ack:
