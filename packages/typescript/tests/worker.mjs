@@ -1,7 +1,8 @@
 import { Mesh } from '../dist/index.js';
 import { LocalAI } from '../dist/ai.js';
 import readline from 'node:readline';
-const mesh=await Mesh.create({directory:process.argv[2]});
+const testHost=process.env.GOOGLY23_TEST_HOST;
+const mesh=await Mesh.create({directory:process.argv[2],host:testHost??'127.0.0.1',lan:!!testHost});
 mesh.onRequest(async (_peer,v,context)=>{
   if(v?.slow)return new Promise(resolve=>{
     const timer=setTimeout(()=>resolve('late'),1000);
@@ -36,7 +37,10 @@ for await (const line of readline.createInterface({input:process.stdin})) {
     else if(c.op==='disconnect') {await mesh.sessions.get(c.peer)?.close();result=true;}
     else if(c.op==='ping') {await mesh.sessions.get(c.peer).ping();result=true;}
     else if(c.op==='sessionCount') result=mesh.inboundSessions.size;
+    else if(c.op==='discover') result=await mesh.discover({timeoutMs:c.timeoutMs??1000});
     else if(c.op==='grant') {await mesh.grant(c.peer,c.grants);result=true;}
+    else if(c.op==='configureInbox') {await mesh.configureInbox(c.name,c.root,()=>true);result=true;}
+    else if(c.op==='sendFile') result=await mesh.sendFile(c.peer,c.root,c.inbox,c.endpoint,c.transferId);
     else if(c.op==='send') result=await mesh.send(c.peer,c.value,c.endpoint);
     else if(c.op==='sendDetailed') {
       try {result=await mesh.send(c.peer,c.value,c.endpoint);}

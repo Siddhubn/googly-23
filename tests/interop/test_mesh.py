@@ -1,23 +1,31 @@
 """Real loopback TLS tests. Run with PYTHONPATH=packages/python/src python3 -m unittest discover -s tests/interop."""
 import asyncio
+import base64
+import hashlib
 import json
 import os
+import ssl
 from pathlib import Path
 import tempfile
 import unittest
+import uuid
 from googly_23 import Mesh
+from googly_23.files import build_manifest, manifest_digest
 from googly_23.mesh import MeshError, frame
 from googly_23.ai import LocalAI
-from googly_23.wire import decode
+from googly_23.wire import decode, encode, read_frame, MAX
 
 ROOT = Path(__file__).resolve().parents[2]
 GRANTS = ["message.receive", "message.request", "capability.list", "rpc.invoke:test.echo",
           "rpc.invoke:test.slow", "event.subscribe:orders.created", "event.receive:orders.created"]
 
 class Node:
-    async def start(self, path):
+    async def start(self, path, host=None):
+        env=os.environ.copy()
+        if host:
+            env["GOOGLY23_TEST_HOST"]=host
         self.proc = await asyncio.create_subprocess_exec("node", str(ROOT/"packages/typescript/tests/worker.mjs"), str(path),
-            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE)
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, env=env)
         self.info = json.loads(await self.proc.stdout.readline())
         self.id, self.port = self.info["id"], self.info["port"]
         return self
@@ -50,6 +58,202 @@ class Wire(unittest.TestCase):
                         decode(raw)
 
 class Interop(unittest.IsolatedAsyncioTestCase):
+    @unittest.skipUnless(os.environ.get("GOOGLY23_PRIVATE_IFACE"),"private interface not supplied")
+    async def test_private_interface_transport(self):
+        host=os.environ["GOOGLY23_PRIVATE_IFACE"]
+        with tempfile.TemporaryDirectory() as tmp:
+            python_peer=await Mesh(Path(tmp)/"python",host=host,lan=True).start()
+            node_peer=await Node().start(Path(tmp)/"node",host=host)
+            try:
+                invitation=node_peer.info["invite"]
+                python_peer.pair(invitation,verified_fingerprint=invitation["cert_sha256"],grants=["message.receive"])
+                await node_peer.cmd(op="pair",invite=python_peer.export_invitation(),grants=["message.receive"])
+                self.assertEqual((await python_peer.send(node_peer.id,{"iface":host},endpoint=(host,node_peer.port)))["status"],"accepted")
+                self.assertEqual((await node_peer.cmd(op="receive"))["value"],{"iface":host})
+                self.assertEqual(await node_peer.cmd(op="send",peer=python_peer.id,value={"iface":host},endpoint={"host":host,"port":python_peer.port}),{"status":"accepted"})
+                self.assertEqual((await python_peer.inbox.get())[1],{"iface":host})
+                discovered=await python_peer.discover(timeout=2)
+                self.assertTrue(any(item["id"]==node_peer.id for item in discovered))
+                node_discovered=await node_peer.cmd(op="discover",timeoutMs=2000)
+                self.assertTrue(any(item["id"]==python_peer.id for item in node_discovered),node_discovered)
+            finally:
+                await asyncio.gather(python_peer.close(),node_peer.close())
+
+    async def test_file_transfer_node(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source=Path(tmp)/"source";source.mkdir()
+            (source/"item.txt").write_text("Node transfer")
+            sender=await Node().start(Path(tmp)/"sender")
+            receiver=await Node().start(Path(tmp)/"receiver")
+            root=Path(tmp)/"inbox"
+            try:
+                self.assertTrue(await receiver.cmd(op="configureInbox",name="shared",root=str(root)))
+                await sender.cmd(op="pair",invite=receiver.info["invite"],grants=[])
+                await receiver.cmd(op="pair",invite=sender.info["invite"],grants=["file.offer","file.receive:shared"])
+                result=await sender.cmd(op="sendFile",peer=receiver.id,root=str(source),inbox="shared",endpoint={"host":"127.0.0.1","port":receiver.port})
+                self.assertEqual(result["status"],"completed")
+                self.assertEqual((root/result["transfer_id"]/"item.txt").read_text(),"Node transfer")
+            finally:
+                await asyncio.gather(sender.close(),receiver.close())
+
+    async def test_file_resume_python_receiver_node_owner(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source=Path(tmp)/"source";source.mkdir()
+            content=b"other-way"*20000
+            (source/"data.bin").write_bytes(content)
+            python_path=Path(tmp)/"python"
+            receiver=await Mesh(python_path).start()
+            node_path=Path(tmp)/"node"
+            node_peer=await Node().start(node_path)
+            root=Path(tmp)/"inbox"
+            receiver.configure_inbox("shared",root,lambda _peer,_manifest: True)
+            transfer_id=str(uuid.uuid4())
+            try:
+                invitation=node_peer.info["invite"]
+                receiver.pair(invitation,verified_fingerprint=invitation["cert_sha256"],grants=["file.offer","file.receive:shared"])
+                await node_peer.cmd(op="pair",invite=receiver.export_invitation(),grants=[])
+                context=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+                context.minimum_version=context.maximum_version=ssl.TLSVersion.TLSv1_3
+                context.check_hostname=False;context.verify_mode=ssl.CERT_REQUIRED
+                context.load_cert_chain(str(node_path/"identity.pem"))
+                context.load_verify_locations(cadata=receiver.export_invitation()["certificate_pem"])
+                context.set_alpn_protocols(["googly-23/1"])
+                reader,writer=await asyncio.open_connection("127.0.0.1",receiver.port,ssl=context,server_hostname="googly-23")
+                hello=frame("HELLO",{"peer_id":node_peer.id,"min_version":1,"max_version":1,"extensions":{"files":1},"max_frame":MAX})
+                writer.write(encode(hello));await writer.drain()
+                server_hello=await read_frame(reader)
+                ack=frame("HELLO_ACK",{"version":1,"extensions":{"files":1},"max_frame":MAX},reply_to=server_hello["id"])
+                writer.write(encode(ack));await writer.drain()
+                self.assertEqual((await read_frame(reader))["reply_to"],hello["id"])
+                manifest=build_manifest(source);digest=manifest_digest(manifest)
+                offer=frame("FILE_OFFER",{"transfer_id":transfer_id,"inbox":"shared","manifest":manifest,"manifest_sha256":digest})
+                writer.write(encode(offer));await writer.drain()
+                self.assertEqual((await read_frame(reader))["type"],"FILE_ACCEPT")
+                first=content[:65536]
+                chunk=frame("FILE_CHUNK",{"transfer_id":transfer_id,"path":"data.bin","index":0,"data":base64.b64encode(first).decode(),"sha256":hashlib.sha256(first).hexdigest()})
+                writer.write(encode(chunk));await writer.drain()
+                self.assertEqual((await read_frame(reader))["type"],"ACK")
+                corrupt=frame("FILE_CHUNK",{"transfer_id":transfer_id,"path":"data.bin","index":1,"data":base64.b64encode(content[65536:131072]).decode(),"sha256":"0"*64})
+                writer.write(encode(corrupt));await writer.drain()
+                failure=await read_frame(reader)
+                self.assertEqual(failure["body"]["code"],"INTEGRITY_FAILED")
+                self.assertEqual(failure["reply_to"],corrupt["id"])
+                writer.close()
+                try: await writer.wait_closed()
+                except ConnectionResetError: pass
+                await receiver.close()
+                receiver=await Mesh(python_path).start()
+                receiver.configure_inbox("shared",root,lambda _peer,_manifest: True)
+                result=await node_peer.cmd(op="sendFile",peer=receiver.id,root=str(source),inbox="shared",transferId=transfer_id,endpoint={"host":"127.0.0.1","port":receiver.port})
+                self.assertEqual(result["status"],"completed")
+                self.assertEqual((root/transfer_id/"data.bin").read_bytes(),content)
+            finally:
+                await asyncio.gather(receiver.close(),node_peer.close())
+
+    async def test_file_resume_after_receiver_restart(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source=Path(tmp)/"source";source.mkdir()
+            content=b"resume"*24000
+            (source/"data.bin").write_bytes(content)
+            sender=await Mesh(Path(tmp)/"sender").start()
+            node_path=Path(tmp)/"node"
+            node_peer=await Node().start(node_path)
+            node_root=Path(tmp)/"node-inbox"
+            transfer_id=str(uuid.uuid4())
+            try:
+                self.assertTrue(await node_peer.cmd(op="configureInbox",name="shared",root=str(node_root)))
+                invitation=node_peer.info["invite"]
+                sender.pair(invitation,verified_fingerprint=invitation["cert_sha256"])
+                await node_peer.cmd(op="pair",invite=sender.export_invitation(),grants=["file.offer","file.receive:shared"])
+                manifest=build_manifest(source)
+                digest=manifest_digest(manifest)
+                reader,writer=await asyncio.open_connection("127.0.0.1",node_peer.port,ssl=sender._context(False),server_hostname="googly-23")
+                sender._peer(writer,node_peer.id)
+                await sender._hello(reader,writer,node_peer.id)
+                offer=frame("FILE_OFFER",{"transfer_id":transfer_id,"inbox":"shared","manifest":manifest,"manifest_sha256":digest})
+                await sender._write(writer,offer)
+                accepted=await read_frame(reader)
+                self.assertEqual(accepted["type"],"FILE_ACCEPT")
+                first=content[:65536]
+                part=frame("FILE_CHUNK",{"transfer_id":transfer_id,"path":"data.bin","index":0,"data":base64.b64encode(first).decode(),"sha256":hashlib.sha256(first).hexdigest()})
+                await sender._write(writer,part)
+                self.assertEqual((await read_frame(reader))["type"],"ACK")
+                corrupt=frame("FILE_CHUNK",{"transfer_id":transfer_id,"path":"data.bin","index":1,"data":base64.b64encode(content[65536:131072]).decode(),"sha256":"0"*64})
+                await sender._write(writer,corrupt)
+                failure=await read_frame(reader)
+                self.assertEqual(failure["body"]["code"],"INTEGRITY_FAILED")
+                self.assertEqual(failure["reply_to"],corrupt["id"])
+                writer.close()
+                try: await writer.wait_closed()
+                except ConnectionResetError: pass
+                other=await Mesh(Path(tmp)/"other").start()
+                try:
+                    other.pair(node_peer.info["invite"],verified_fingerprint=node_peer.info["invite"]["cert_sha256"])
+                    await node_peer.cmd(op="pair",invite=other.export_invitation(),grants=["file.offer","file.receive:shared"])
+                    with self.assertRaises(MeshError) as owner_conflict:
+                        await other.send_file(node_peer.id,source,"shared",endpoint=("127.0.0.1",node_peer.port),transfer_id=transfer_id)
+                    self.assertEqual(owner_conflict.exception.code,"CONFLICT")
+                finally:
+                    await other.close()
+                await node_peer.close()
+                node_peer=await Node().start(node_path)
+                self.assertTrue(await node_peer.cmd(op="configureInbox",name="shared",root=str(node_root)))
+                result=await sender.send_file(node_peer.id,source,"shared",endpoint=("127.0.0.1",node_peer.port),transfer_id=transfer_id)
+                self.assertEqual(result["status"],"completed")
+                self.assertEqual((node_root/transfer_id/"data.bin").read_bytes(),content)
+            finally:
+                await asyncio.gather(sender.close(),node_peer.close())
+
+    async def test_file_transfer_cross_language(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source=Path(tmp)/"source";source.mkdir()
+            content=b"transfer"*16000
+            (source/"data.bin").write_bytes(content)
+            python_peer=await Mesh(Path(tmp)/"python").start()
+            node_peer=await Node().start(Path(tmp)/"node")
+            python_root=Path(tmp)/"python-inbox"
+            node_root=Path(tmp)/"node-inbox"
+            python_peer.configure_inbox("shared",python_root,lambda _peer,_manifest: True)
+            try:
+                self.assertTrue(await node_peer.cmd(op="configureInbox",name="shared",root=str(node_root)))
+                invitation=node_peer.info["invite"]
+                python_peer.pair(invitation,verified_fingerprint=invitation["cert_sha256"],grants=["file.offer","file.receive:shared"])
+                await node_peer.cmd(op="pair",invite=python_peer.export_invitation(),grants=["file.offer","file.receive:shared"])
+                sent=await python_peer.send_file(node_peer.id,source,"shared",endpoint=("127.0.0.1",node_peer.port))
+                self.assertEqual((node_root/sent["transfer_id"]/"data.bin").read_bytes(),content)
+                received=await node_peer.cmd(op="sendFile",peer=python_peer.id,root=str(source),inbox="shared",endpoint={"host":"127.0.0.1","port":python_peer.port})
+                self.assertEqual(received["status"],"completed")
+                self.assertEqual((python_root/received["transfer_id"]/"data.bin").read_bytes(),content)
+                python_peer.grant(node_peer.id,[])
+                denied=await node_peer.cmd(op="sendFile",peer=python_peer.id,root=str(source),inbox="shared",endpoint={"host":"127.0.0.1","port":python_peer.port})
+                self.assertEqual(denied["error"],"FORBIDDEN")
+            finally:
+                await asyncio.gather(python_peer.close(),node_peer.close())
+
+    async def test_file_transfer_python(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source=Path(tmp)/"source"
+            source.mkdir()
+            (source/"empty.txt").write_bytes(b"")
+            (source/"café").mkdir()
+            content=b"abcdef"*20000
+            (source/"café"/"data.bin").write_bytes(content)
+            sender=await Mesh(Path(tmp)/"sender").start()
+            receiver=await Mesh(Path(tmp)/"receiver").start()
+            root=Path(tmp)/"inbox"
+            receiver.configure_inbox("shared",root,lambda _peer,_manifest: True)
+            try:
+                invitation=receiver.export_invitation()
+                sender.pair(invitation,verified_fingerprint=invitation["cert_sha256"])
+                invitation=sender.export_invitation()
+                receiver.pair(invitation,verified_fingerprint=invitation["cert_sha256"],grants=["file.offer","file.receive:shared"])
+                result=await sender.send_file(receiver.id,source,"shared",endpoint=("127.0.0.1",receiver.port))
+                self.assertEqual(result["status"],"completed")
+                self.assertEqual((root/result["transfer_id"]/"café"/"data.bin").read_bytes(),content)
+                self.assertEqual((root/result["transfer_id"]/"empty.txt").read_bytes(),b"")
+            finally:
+                await asyncio.gather(sender.close(),receiver.close())
+
     async def test_local_ai_provider_transport(self):
         grants=["rpc.invoke:googly-23.ai.models","rpc.invoke:googly-23.ai.generate",
                 "rpc.invoke:googly-23.ai.generate_stream","ai.infer:local.echo"]

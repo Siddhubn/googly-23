@@ -85,12 +85,19 @@ export function parseMdns(p:Buffer):Hint[]{
 }
 export class Discovery {
   private socket?:Socket;private peers=new Map<string,{hint:Hint;expires:number}>();
+  private queryTimes=new Map<string,number>();
   constructor(private id:string,private host:string,private port:number){}
   async start(){
     const s=createSocket({type:"udp4",reuseAddr:true});this.socket=s;
     s.on("message",(msg,rinfo)=>{
-      try{const now=Date.now();for(const hint of parseMdns(msg)){if(hint.host!==rinfo.address||!isPrivate(hint.host))continue;if(hint.id!==this.id&&(this.peers.has(hint.id)||this.peers.size<256))this.peers.set(hint.id,{hint,expires:now+TTL*1000});}
-        if(!(msg.readUInt16BE(2)&0x8000))this.announce();
+      try{if(msg.equals(mdnsQuery())){
+        const now=Date.now(),last=this.queryTimes.get(rinfo.address)??-Infinity;
+        if(isPrivate(rinfo.address)&&now-last>=1000){this.queryTimes.set(rinfo.address,now);this.announce();
+          if(this.queryTimes.size>256)for(const [address,time] of this.queryTimes)if(now-time>30000)this.queryTimes.delete(address);
+        }
+        return;
+      }
+        const now=Date.now();for(const hint of parseMdns(msg)){if(hint.host!==rinfo.address||!isPrivate(hint.host))continue;if(hint.id!==this.id&&(this.peers.has(hint.id)||this.peers.size<256))this.peers.set(hint.id,{hint,expires:now+TTL*1000});}
         if(this.peers.size>256)for(const [id,p] of this.peers)if(p.expires<=now)this.peers.delete(id);
       }catch{}
     });
