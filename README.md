@@ -84,6 +84,7 @@ See [security architecture](context/SECURITY.md) and the
 - [Advertise and list trusted capabilities](docs/CAPABILITIES.md) in either SDK.
 - [Use JSON streaming RPC](docs/STREAMING_RPC.md) with bounded credits and cancellation in current source.
 - [Register an optional local text provider](docs/LOCAL_AI.md) without a hosted AI dependency.
+- [Delegate a registered agent task](docs/AGENT_TASKS.md) with tracked status and scoped grants.
 - [Watch the 29-second source feature tour](docs/demo.mp4).
 - [Optional video-generation prompt](docs/VIDEO_GENERATION_PROMPT.md) for a narrated version.
 - [Watch the 15-second plain-language demo](docs/everyday-demo-15s.mp4) and use the [prompt for everyone](docs/VIDEO_PROMPT_FOR_EVERYONE.md) for a narrated, translatable explainer.

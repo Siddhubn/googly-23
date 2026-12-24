@@ -89,6 +89,20 @@ routing, model transfer or agent delegation. The Node provider callback must
 cooperate with the transport deadline to stop external work. Provider metadata
 is advisory and must not be used as a URL or authorization source.
 
+## Optional agent task foundation
+
+The task module accepts only registered safe handlers, an intentionally small
+schema subset, a 64 KiB canonical payload and a maximum 30-second deadline.
+It keeps at most 128 task records and four running handlers per worker process.
+Offer, start, status and cancel are authenticated RPCs with task type grants.
+Agent cards delegate to this task module and have no automatic model or shell
+authority. State is memory-only and loses pending work on restart. There is
+no durable journal, lease heartbeat/renewal, callback reconciliation,
+generation increment, automatic retry/reassignment, checkpoint or human
+approval token. Node handlers must observe AbortSignal for prompt resource
+release; ignored cancellation can hold a handler slot. This is not complete
+distributed task or agent lifecycle conformance.
+
 ## DNS-SD discovery slice
 
 IPv4 DNS-SD encode/decode, opt-in advertisement and lookup are implemented in

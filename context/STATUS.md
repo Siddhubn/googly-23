@@ -49,6 +49,10 @@ merged through [PR #3](https://github.com/Siddhubn/googly-23/pull/3) at
   one-shot generation and JSON streaming through registered RPCs in both SDKs.
   Dual RPC and `ai.infer:<provider>` grants are enforced. No model, provider
   process or external API is included. See [AI transport evidence](VERIFICATION_AI_TRANSPORT_2026-12-24.md).
+- MD-11/12 partial: optional memory-backed task offer/start/status/cancel and
+  agent cards/delegation over registered handlers in both SDKs. The
+  cross-language test covers both directions, cancellation, schema denial,
+  idempotency conflict and grant removal. See [agent task evidence](VERIFICATION_AGENT_TASKS_2026-12-24.md).
 
 ## Verification
 See [baseline evidence](VERIFICATION_2026-12-23.md), [DNS-SD evidence](VERIFICATION_DNS_SD_2026-12-23.md) and [file manifest evidence](VERIFICATION_FILES_2026-12-23.md). Shared wire fixtures
@@ -65,7 +69,8 @@ See [plain-language video evidence](VERIFICATION_PLAIN_LANGUAGE_VIDEO_2026-12-23
   security tests. See [limitations](LIMITATIONS.md) and ADR-010 in
   [decisions](DECISIONS.md).
 - P2 event lifecycle and file transfer remain partial. RPC/capabilities and MD-06 need further hardening. P3 hardening and MD-09 remain pending.
-- P4–P6 optional MD-10–16 and MD-18 remain largely pending. P7 release gates and P8
+- P4–P6 optional MD-10–16 and MD-18 remain largely pending, including durable
+  task coordination and agent lifecycle. P7 release gates and P8
   stable release gates and subsequent release approvals remain pending.
 
 ## Next actions

@@ -185,3 +185,16 @@ now recognize only the exact service query bytes, answer at most once per
 private source address per second, and continue rejecting other malformed
 packets. The response remains an untrusted endpoint hint; mutual TLS pinning
 is required before application data.
+
+## ADR-026: Registered agent work over bounded task RPCs
+
+Optional task and agent modules use reserved authenticated RPC methods and
+the existing per-method grant check. The worker additionally checks task
+submit/status/cancel and agent delegation grants. Offer records immutable
+payload digest, owner, attempt and generation zero before start; start is
+separate so an offer never runs work by itself. Local handlers validate a
+restricted schema subset, report progress and honor cancellation. The caller
+polls status with a task handle. State is bounded and memory-only, and the
+initial deadline ceiling is 30 seconds. Durable leases, callbacks, approval
+and retries require a separate follow-up design and tests; this slice does
+not promise exactly-once effects.
