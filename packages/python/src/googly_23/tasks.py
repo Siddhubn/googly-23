@@ -1,0 +1,214 @@
+"""Optional bounded task offer/start/status/cancel transport for registered work."""
+from __future__ import annotations
+
+import asyncio
+import re
+import uuid
+import hashlib
+from .files import canonical_json
+from .mesh import MeshError, EVENT_ID
+
+_TYPE=re.compile(r"[a-z0-9_-]+(?:\.[a-z0-9_-]+)*\Z")
+_TERMINAL={"COMPLETED","FAILED","CANCELLED","EXPIRED"}
+
+
+def _schema(value, schema, depth=0):
+    """Validate the deliberately small schema subset accepted by task cards."""
+    if depth>16 or not isinstance(schema,dict) or set(schema)-{"type","properties","required","additionalProperties","items","maxLength","maxItems","minimum","maximum"}:
+        raise MeshError("INVALID_ARGUMENT")
+    kind=schema.get("type")
+    if kind=="object":
+        if not isinstance(value,dict) or not isinstance(schema.get("properties",{}),dict) or not isinstance(schema.get("required",[]),list):
+            raise MeshError("INVALID_ARGUMENT")
+        props=schema.get("properties",{})
+        if any(not isinstance(key,str) for key in props) or any(key not in value for key in schema.get("required",[])):
+            raise MeshError("INVALID_ARGUMENT")
+        if schema.get("additionalProperties",False) is not True and set(value)-set(props):
+            raise MeshError("INVALID_ARGUMENT")
+        for key,item in value.items():
+            if key in props: _schema(item,props[key],depth+1)
+    elif kind=="array":
+        if not isinstance(value,list) or len(value)>schema.get("maxItems",128):
+            raise MeshError("INVALID_ARGUMENT")
+        for item in value: _schema(item,schema.get("items",{}),depth+1)
+    elif kind=="string":
+        if not isinstance(value,str) or len(value)>schema.get("maxLength",16384):
+            raise MeshError("INVALID_ARGUMENT")
+    elif kind=="integer":
+        if type(value) is not int or value<schema.get("minimum",-9007199254740991) or value>schema.get("maximum",9007199254740991):
+            raise MeshError("INVALID_ARGUMENT")
+    elif kind=="boolean":
+        if type(value) is not bool: raise MeshError("INVALID_ARGUMENT")
+    elif kind=="null":
+        if value is not None: raise MeshError("INVALID_ARGUMENT")
+    else:
+        raise MeshError("INVALID_ARGUMENT")
+
+
+class TaskContext:
+    def __init__(self, record):
+        self.record=record
+    @property
+    def cancelled(self):
+        return self.record["state"] in _TERMINAL
+    def report_progress(self, progress):
+        if type(progress) not in (int,float) or not 0<=progress<=1 or self.cancelled:
+            raise MeshError("INVALID_ARGUMENT")
+        self.record["progress"]=progress
+
+
+class TaskHandle:
+    def __init__(self, tasks, peer, endpoint, identifiers, task_type):
+        self.tasks,self.peer,self.endpoint,self.ids,self.task_type=tasks,peer,endpoint,identifiers,task_type
+    async def status(self):
+        return await self.tasks.mesh.invoke(self.peer,"googly-23.tasks.status",self.ids,endpoint=self.endpoint)
+    async def wait(self, timeout=30):
+        async with asyncio.timeout(timeout):
+            while True:
+                state=await self.status()
+                if state["state"] in _TERMINAL:
+                    return state
+                await asyncio.sleep(.2)
+    async def cancel(self):
+        return await self.tasks.mesh.invoke(self.peer,"googly-23.tasks.cancel",{**self.ids,"reason":"caller cancelled"},endpoint=self.endpoint)
+
+
+class Tasks:
+    def __init__(self,mesh):
+        self.mesh=mesh
+        self.workers={}
+        self.records={}
+        self.idempotency={}
+        mesh.register_rpc("googly-23.tasks.offer",self._offer)
+        mesh.register_rpc("googly-23.tasks.start",self._start)
+        mesh.register_rpc("googly-23.tasks.status",self._status)
+        mesh.register_rpc("googly-23.tasks.cancel",self._cancel)
+
+    def register_worker(self, task_type, handler, input_schema, output_schema, *, idempotent=False, agent_id=None):
+        if not isinstance(task_type,str) or not 1<=len(task_type)<=128 or not _TYPE.fullmatch(task_type) or task_type in self.workers or not callable(handler) or type(idempotent) is not bool:
+            raise MeshError("INVALID_ARGUMENT")
+        _schema({}, {"type":"object"})
+        if not isinstance(input_schema,dict) or not isinstance(output_schema,dict):
+            raise MeshError("INVALID_ARGUMENT")
+        self.workers[task_type]=(handler,input_schema,output_schema,idempotent,agent_id)
+        self.mesh.advertise({"name":"tasks."+task_type,"version":"1","streaming":False,"available":True,
+                             "metadata":{"idempotent":idempotent}})
+
+    def _record(self, peer, value, action):
+        if not isinstance(value,dict) or not {"task_id","attempt_id","generation"} <= set(value):
+            raise MeshError("INVALID_ARGUMENT")
+        for key in ("task_id","attempt_id"):
+            if not isinstance(value[key],str) or not EVENT_ID.fullmatch(value[key]):
+                raise MeshError("INVALID_ARGUMENT")
+        if type(value["generation"]) is not int or value["generation"]!=0:
+            raise MeshError("INVALID_ARGUMENT")
+        record=self.records.get(value["task_id"])
+        if not record or record["owner"]!=peer or any(record[k]!=value[k] for k in ("attempt_id","generation")):
+            raise MeshError("NOT_FOUND")
+        if not self.mesh._allowed(peer,"tasks."+action+":"+record["type"]):
+            raise MeshError("FORBIDDEN")
+        if record["state"]=="ACCEPTED" and asyncio.get_running_loop().time()>record["expires"]:
+            record["state"]="EXPIRED"
+        return record
+
+    def _prune(self):
+        now=asyncio.get_running_loop().time()
+        for task_id,record in list(self.records.items()):
+            if record["state"]=="ACCEPTED" and now>record["expires"]:
+                record["state"]="EXPIRED"
+            if record["state"] in _TERMINAL and now-record["expires"]>3600:
+                del self.records[task_id]
+                key=(record["owner"],record["type"],record["idempotency_key"])
+                if self.idempotency.get(key,(None,))[0]==task_id:
+                    del self.idempotency[key]
+
+    async def _offer(self, peer, value):
+        expected={"task_id","attempt_id","generation","type","payload","deadline_ms","lease_ms","idempotency_key"}
+        if not isinstance(value,dict) or set(value)-{"agent_id"}!=expected:
+            raise MeshError("INVALID_ARGUMENT")
+        for key in ("task_id","attempt_id"):
+            if not isinstance(value[key],str) or not EVENT_ID.fullmatch(value[key]): raise MeshError("INVALID_ARGUMENT")
+        if type(value["generation"]) is not int or value["generation"]!=0 or type(value["deadline_ms"]) is not int or not 1<=value["deadline_ms"]<=30000 or type(value["lease_ms"]) is not int or not 1<=value["lease_ms"]<=30000 or not isinstance(value["idempotency_key"],str) or not 1<=len(value["idempotency_key"])<=128:
+            raise MeshError("INVALID_ARGUMENT")
+        task_type=value["type"]
+        if not isinstance(task_type,str) or task_type not in self.workers: raise MeshError("NOT_FOUND")
+        if not self.mesh._allowed(peer,"tasks.submit:"+task_type): raise MeshError("FORBIDDEN")
+        worker=self.workers[task_type]
+        if value.get("agent_id")!=worker[4] or (worker[4] and not self.mesh._allowed(peer,"agents.delegate:"+task_type)):
+            raise MeshError("FORBIDDEN")
+        _schema(value["payload"],worker[1])
+        try:
+            encoded=canonical_json(value["payload"])
+            if len(encoded)>65536: raise MeshError("RESOURCE_EXHAUSTED")
+            payload_digest=hashlib.sha256(encoded).hexdigest()
+        except (ValueError,UnicodeError) as exc: raise MeshError("INVALID_ARGUMENT") from exc
+        self._prune()
+        key=(peer,task_type,value["idempotency_key"])
+        existing=self.idempotency.get(key)
+        if existing and existing!=(value["task_id"],payload_digest): raise MeshError("CONFLICT")
+        previous=self.records.get(value["task_id"])
+        if previous:
+            if previous["owner"]!=peer or previous["digest"]!=payload_digest or previous["attempt_id"]!=value["attempt_id"]:
+                raise MeshError("CONFLICT")
+            return {"accepted":True}
+        if len(self.records)>=128 or sum(r["owner"]==peer and r["state"] not in _TERMINAL for r in self.records.values())>=32:
+            raise MeshError("BUSY",True)
+        record={**value,"owner":peer,"digest":payload_digest,"state":"ACCEPTED","progress":0,
+                "expires":asyncio.get_running_loop().time()+value["deadline_ms"]/1000,"running":None}
+        self.records[value["task_id"]]=record;self.idempotency[key]=(value["task_id"],payload_digest)
+        return {"accepted":True}
+
+    async def _run(self,record):
+        worker=self.workers[record["type"]]
+        try:
+            if not self.mesh._allowed(record["owner"],"tasks.submit:"+record["type"]): raise MeshError("FORBIDDEN")
+            async with asyncio.timeout_at(record["expires"]):
+                result=await worker[0](record["payload"],TaskContext(record))
+            _schema(result,worker[2])
+            if record["state"]=="RUNNING": record["result"]=result;record["state"]="COMPLETED";record["progress"]=1
+        except asyncio.CancelledError:
+            if record["state"]=="RUNNING": record["state"]="CANCELLED"
+        except TimeoutError:
+            record["state"]="EXPIRED";record["error"]="TIMEOUT"
+        except MeshError as exc:
+            record["state"]="FAILED";record["error"]=exc.code
+        except Exception:
+            record["state"]="FAILED";record["error"]="INTERNAL"
+
+    async def _start(self,peer,value):
+        if not isinstance(value,dict) or set(value)!={"task_id","attempt_id","generation"}: raise MeshError("INVALID_ARGUMENT")
+        record=self._record(peer,value,"submit")
+        if record["state"]=="ACCEPTED":
+            if asyncio.get_running_loop().time()>record["expires"]:
+                record["state"]="EXPIRED";raise MeshError("TIMEOUT")
+            if sum(r["state"]=="RUNNING" for r in self.records.values())>=4: raise MeshError("BUSY",True)
+            record["state"]="RUNNING";record["running"]=asyncio.create_task(self._run(record))
+        return {"started":record["state"] in {"RUNNING","COMPLETED"}}
+
+    async def _status(self,peer,value):
+        if not isinstance(value,dict) or set(value)!={"task_id","attempt_id","generation"}: raise MeshError("INVALID_ARGUMENT")
+        record=self._record(peer,value,"status")
+        result={"state":record["state"],"progress":record["progress"]}
+        for key in ("result","error"):
+            if key in record: result[key]=record[key]
+        return result
+
+    async def _cancel(self,peer,value):
+        if not isinstance(value,dict) or set(value)!={"task_id","attempt_id","generation","reason"} or not isinstance(value["reason"],str) or len(value["reason"])>128: raise MeshError("INVALID_ARGUMENT")
+        record=self._record(peer,value,"cancel")
+        if record["state"] not in _TERMINAL:
+            record["state"]="CANCELLED"
+            if record["running"]: record["running"].cancel()
+        return {"accepted":True}
+
+    async def submit(self,peer,task_type,payload,*,endpoint=None,deadline_ms=10000,agent_id=None,idempotency_key=None):
+        if not isinstance(task_type,str) or not _TYPE.fullmatch(task_type): raise MeshError("INVALID_ARGUMENT")
+        ids={"task_id":str(uuid.uuid4()),"attempt_id":str(uuid.uuid4()),"generation":0}
+        offer={**ids,"type":task_type,"payload":payload,"deadline_ms":deadline_ms,"lease_ms":min(deadline_ms,30000),
+               "idempotency_key":idempotency_key or ids["task_id"]}
+        if agent_id is not None: offer["agent_id"]=agent_id
+        response=await self.mesh.invoke(peer,"googly-23.tasks.offer",offer,endpoint=endpoint)
+        if response!={"accepted":True}: raise MeshError("INVALID_FRAME")
+        started=await self.mesh.invoke(peer,"googly-23.tasks.start",ids,endpoint=endpoint)
+        if started!={"started":True}: raise MeshError("INVALID_FRAME")
+        return TaskHandle(self,peer,endpoint,ids,task_type)

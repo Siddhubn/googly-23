@@ -13,6 +13,8 @@ from googly_23 import Mesh
 from googly_23.files import build_manifest, manifest_digest
 from googly_23.mesh import MeshError, frame
 from googly_23.ai import LocalAI
+from googly_23.tasks import Tasks
+from googly_23.agents import Agents
 from googly_23.wire import decode, encode, read_frame, MAX
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -58,6 +60,63 @@ class Wire(unittest.TestCase):
                         decode(raw)
 
 class Interop(unittest.IsolatedAsyncioTestCase):
+    async def test_agent_task_delegation(self):
+        task_type="demo.echo"
+        grants=["rpc.invoke:googly-23.agents.list","rpc.invoke:googly-23.tasks.offer",
+                "rpc.invoke:googly-23.tasks.start","rpc.invoke:googly-23.tasks.status",
+                "rpc.invoke:googly-23.tasks.cancel"]
+        for kind in ("demo.echo","demo.slow"):
+            grants.extend(["agents.delegate:"+kind,"tasks.submit:"+kind,"tasks.status:"+kind,"tasks.cancel:"+kind])
+        schema={"type":"object","properties":{"text":{"type":"string","maxLength":1024}},
+                "required":["text"],"additionalProperties":False}
+        with tempfile.TemporaryDirectory() as tmp:
+            python_peer=await Mesh(Path(tmp)/"python").start()
+            node_peer=await Node().start(Path(tmp)/"node")
+            tasks=Tasks(python_peer)
+            agents=Agents(python_peer,tasks)
+            async def echo(payload,context):
+                context.report_progress(.5)
+                return payload
+            async def slow(payload,context):
+                await asyncio.sleep(2)
+                return payload
+            agents.register_agent({"agent_id":"echo-agent","name":"Echo Agent","description":"Returns approved text",
+                                   "version":"1","task_types":[{"name":kind,"input_schema":schema,"output_schema":schema,
+                                                                    "streaming":False} for kind in ("demo.echo","demo.slow")],
+                                   "available":True,"slots":1},{"demo.echo":echo,"demo.slow":slow})
+            try:
+                invitation=node_peer.info["invite"]
+                python_peer.pair(invitation,verified_fingerprint=invitation["cert_sha256"],grants=grants)
+                await node_peer.cmd(op="pair",invite=python_peer.export_invitation(),grants=grants)
+                endpoint=("127.0.0.1",node_peer.port)
+                self.assertEqual((await agents.list(node_peer.id,endpoint=endpoint))[0]["agent_id"],"echo-agent")
+                handle=await agents.delegate(node_peer.id,task_type,{"text":"from Python"},endpoint=endpoint)
+                self.assertEqual((await handle.wait())["result"],{"text":"from Python"})
+                conflict_offer={**handle.ids,"type":task_type,"payload":{"text":"changed"},
+                                "deadline_ms":10000,"lease_ms":10000,"idempotency_key":handle.ids["task_id"],
+                                "agent_id":"echo-agent"}
+                with self.assertRaises(MeshError) as conflict:
+                    await python_peer.invoke(node_peer.id,"googly-23.tasks.offer",conflict_offer,endpoint=endpoint)
+                self.assertEqual(conflict.exception.code,"CONFLICT")
+                node_endpoint={"host":"127.0.0.1","port":python_peer.port}
+                self.assertEqual((await node_peer.cmd(op="agentList",peer=python_peer.id,endpoint=node_endpoint))[0]["agent_id"],"echo-agent")
+                self.assertTrue(await node_peer.cmd(op="delegate",key="task",peer=python_peer.id,payload={"text":"from Node"},endpoint=node_endpoint))
+                self.assertEqual((await node_peer.cmd(op="taskWait",key="task"))["result"],{"text":"from Node"})
+                slow_handle=await agents.delegate(node_peer.id,"demo.slow",{"text":"cancelled"},endpoint=endpoint)
+                self.assertEqual((await slow_handle.cancel())["accepted"],True)
+                self.assertEqual((await slow_handle.wait())["state"],"CANCELLED")
+                self.assertTrue(await node_peer.cmd(op="delegate",key="slow",type="demo.slow",peer=python_peer.id,payload={"text":"cancelled"},endpoint=node_endpoint))
+                self.assertEqual((await node_peer.cmd(op="taskCancel",key="slow"))["accepted"],True)
+                self.assertEqual((await node_peer.cmd(op="taskWait",key="slow"))["state"],"CANCELLED")
+                with self.assertRaises(MeshError) as invalid:
+                    await agents.delegate(node_peer.id,task_type,{"unexpected":"value"},endpoint=endpoint)
+                self.assertEqual(invalid.exception.code,"INVALID_ARGUMENT")
+                python_peer.grant(node_peer.id,[grant for grant in grants if not grant.startswith("agents.delegate:")])
+                denied=await node_peer.cmd(op="delegate",key="deny",peer=python_peer.id,payload={"text":"blocked"},endpoint=node_endpoint)
+                self.assertEqual(denied["error"],"NOT_FOUND")
+            finally:
+                await asyncio.gather(python_peer.close(),node_peer.close())
+
     @unittest.skipUnless(os.environ.get("GOOGLY23_PRIVATE_IFACE"),"private interface not supplied")
     async def test_private_interface_transport(self):
         host=os.environ["GOOGLY23_PRIVATE_IFACE"]

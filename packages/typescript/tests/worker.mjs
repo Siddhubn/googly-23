@@ -1,5 +1,7 @@
 import { Mesh } from '../dist/index.js';
 import { LocalAI } from '../dist/ai.js';
+import { Tasks } from '../dist/tasks.js';
+import { Agents } from '../dist/agents.js';
 import readline from 'node:readline';
 const testHost=process.env.GOOGLY23_TEST_HOST;
 const mesh=await Mesh.create({directory:process.argv[2],host:testHost??'127.0.0.1',lan:!!testHost});
@@ -24,10 +26,25 @@ ai.registerProvider('local.echo',{
   generate:async(_model,messages)=>({text:messages.at(-1).content,finish_reason:'stop'}),
   generateStream:async function*(_model,messages){for(const word of messages.at(-1).content.split(' '))yield {delta:word};}
 });
+const tasks=new Tasks(mesh);
+const agents=new Agents(mesh,tasks);
+const inputSchema={type:'object',properties:{text:{type:'string',maxLength:1024}},required:['text'],additionalProperties:false};
+agents.registerAgent({agent_id:'echo-agent',name:'Echo Agent',description:'Returns approved text',version:'1',
+  task_types:[{name:'demo.echo',input_schema:inputSchema,output_schema:inputSchema,streaming:false},
+    {name:'demo.slow',input_schema:inputSchema,output_schema:inputSchema,streaming:false}],available:true,slots:1},
+  {'demo.echo':async(payload,context)=>{context.reportProgress(.5);return payload;},
+    'demo.slow':async(payload,context)=>{
+      await new Promise(resolve=>{
+        const timer=setTimeout(resolve,2000);
+        context.signal.addEventListener('abort',()=>{clearTimeout(timer);resolve();},{once:true});
+      });
+      return payload;
+    }});
 await mesh.start();
 const messages=mesh.messages();
 const subscriptions=new Map();
 const streams=new Map();
+const taskHandles=new Map();
 console.log(JSON.stringify({id:mesh.id,port:mesh.port,invite:mesh.exportInvitation()}));
 for await (const line of readline.createInterface({input:process.stdin})) {
   try {
@@ -58,6 +75,11 @@ for await (const line of readline.createInterface({input:process.stdin})) {
     else if(c.op==='aiModels') result=await ai.discoverModels(c.peer,c.endpoint);
     else if(c.op==='aiGenerate') result=await ai.generate(c.peer,c.provider,c.model,c.messages,{},c.endpoint);
     else if(c.op==='aiStreamOpen') {streams.set(c.key,await ai.generateStream(c.peer,c.provider,c.model,c.messages,{},c.endpoint));result=true;}
+    else if(c.op==='agentList') result=await agents.list(c.peer,c.endpoint);
+    else if(c.op==='delegate') {taskHandles.set(c.key,await agents.delegate(c.peer,c.type??'demo.echo',c.payload,{endpoint:c.endpoint}));result=true;}
+    else if(c.op==='taskWait') result=await taskHandles.get(c.key).wait();
+    else if(c.op==='taskStatus') result=await taskHandles.get(c.key).status();
+    else if(c.op==='taskCancel') result=await taskHandles.get(c.key).cancel();
     else if(c.op==='activeHandlers') result=mesh.activeHandlers;
     else if(c.op==='receive') result=mesh.receive()??null;
     else if(c.op==='nextMessage') result=(await messages.next()).value??null;
