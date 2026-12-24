@@ -235,3 +235,14 @@ minutes; lease caps at 30 seconds. External effects remain cooperative and
 cannot be undone when a handler ignores cancellation. A future owner journal,
 callbacks, attempt generations and operator policy are required before safe
 reassignment.
+
+## ADR-030: Negotiated canonical manifest pages
+
+The existing `files:1` one-frame offer remains for manifests up to 512 KiB.
+Peers that both advertise `file_pages:1` can send a size-and-count offer plus
+ordered 32 KiB `FILE_PAGE` frames containing the canonical JSON bytes. The
+receiver caps assembly at 16 MiB, requires exact page order and lengths,
+checks the SHA-256 digest and canonical re-encoding before local approval or
+staging. This separate extension preserves transfer interoperability with
+older peers. A larger manifest offered to an older peer is rejected. The
+existing 1 GiB quota, 4096-entry limit and Linux-only receiver policy remain.

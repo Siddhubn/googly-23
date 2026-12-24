@@ -1,11 +1,11 @@
-/** Safe deterministic files:1 manifest primitives. No file transfer is performed here. */
+/** Safe deterministic bounded manifests for the files:1 transfer layer. */
 import { createHash } from "node:crypto";
 import { lstat, readdir, open } from "node:fs/promises";
 import { join } from "node:path";
 
 export const CHUNK_SIZE = 65_536;
 export const MAX_ENTRIES = 4096;
-export const MAX_MANIFEST_BYTES = 512 * 1024;
+export const MAX_MANIFEST_BYTES = 16 * 1024 * 1024;
 const hash = (value: Uint8Array|string) => createHash("sha256").update(value).digest("hex");
 const reserved = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i;
 

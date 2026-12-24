@@ -26,7 +26,9 @@ console.log(manifestDigest(manifest));
 Paths are relative POSIX paths in NFC form. Absolute paths, traversal,
 backslashes, control characters, reserved Windows device names, trailing dots
 or spaces, and case-insensitive collisions are rejected. The bounded manifest
-limit is 4096 entries and 512 KiB of canonical JSON. Empty files have no chunk
+limit is 4096 entries and 16 MiB of canonical JSON. Manifests above 512 KiB
+use ordered pages when both peers advertise `file_pages:1`; a peer without
+that extension rejects a larger transfer. Empty files have no chunk
 hashes and still have a whole-file SHA-256 digest.
 
 The current source SDKs can transfer a directory to a receiver-configured
@@ -80,12 +82,12 @@ new transfer. Inbox configuration removes UUID staging directories older than
 
 This first transfer slice is limited to Linux validation. Node rejects file
 inbox configuration on other operating systems until path safety is proven.
-The manifest is a single frame (512 KiB max), total reservation is bounded per
+The total reservation is bounded per
 inbox to 1 GiB, and only two incomplete transfers per owner are accepted in
 one inbox. Cancellation is cooperative between chunks; a full directory may
 finish before a late cancel request. Stale cleanup runs when an inbox is
-configured, not on a background timer. There is no pagination or aggregate
-quota across inboxes yet. Do not use a shared inbox directory
+configured, not on a background timer. There is no aggregate quota across
+inboxes yet. Do not use a shared inbox directory
 with other processes running as the same OS user. Published package alphas
 predate this API.
 
