@@ -12,6 +12,7 @@ import re
 import shutil
 import stat
 import sys
+import time
 import uuid
 
 from .files import CHUNK_SIZE, build_manifest, manifest_digest, validate_manifest
@@ -20,6 +21,27 @@ from .wire import encode, read_frame, read_frame_sized
 
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\Z")
 _INBOX = re.compile(r"[a-z0-9_-]{1,64}\Z")
+
+
+class FileTransfer:
+    """A cancellable sender task with a snapshot of verified byte progress."""
+    def __init__(self, mesh, peer, root, inbox, *, endpoint=None, transfer_id=None, timeout=120):
+        self.transfer_id=transfer_id or str(uuid.uuid4())
+        self._cancel=asyncio.Event()
+        self._progress={"transfer_id":self.transfer_id,"stage":"manifest","verified_bytes":0,"total_bytes":0}
+        self._task=asyncio.create_task(send_file(mesh,peer,root,inbox,endpoint=endpoint,
+            transfer_id=self.transfer_id,timeout=timeout,_progress=self._progress,_cancel=self._cancel))
+    def progress(self):
+        return dict(self._progress)
+    async def wait(self):
+        return await self._task
+    async def cancel(self):
+        self._cancel.set()
+        try:
+            await self._task
+        except MeshError as exc:
+            if exc.code != "CANCELLED":
+                raise
 
 
 def configure_inbox(mesh, name, root, accept):
@@ -35,6 +57,10 @@ def configure_inbox(mesh, name, root, accept):
     stage.mkdir(mode=0o700,exist_ok=True)
     if stage.is_symlink() or stage.stat().st_mode & 0o077:
         raise MeshError("FORBIDDEN")
+    if not mesh.file_active:
+        for child in stage.iterdir():
+            if _UUID.fullmatch(child.name) and child.is_dir() and not child.is_symlink() and time.time()-child.stat().st_mtime>86400:
+                shutil.rmtree(child)
     mesh.file_inboxes[name]=(path,accept)
 
 
@@ -223,6 +249,11 @@ async def serve_file(mesh, peer, reader, writer, offer):
                 await asyncio.to_thread(_commit,root,stage,manifest,transfer_id)
                 await mesh._write(writer,frame("FILE_RESULT",{"transfer_id":transfer_id,"status":"completed","manifest_sha256":digest},reply_to=current["id"]))
                 return
+            elif current["type"]=="CANCEL":
+                if current["body"]!={"target":offer["id"]} or "reply_to" in current:
+                    raise MeshError("INVALID_FRAME")
+                await mesh._write(writer,frame("ACK",{"status":"accepted"},reply_to=current["id"]))
+                return
             else:
                 raise MeshError("UNSUPPORTED_OPERATION")
     except MeshError as exc:
@@ -247,7 +278,7 @@ def _open_source(root,path):
         os.close(fd)
 
 
-async def send_file(mesh,peer,root,inbox,*,endpoint=None,transfer_id=None,timeout=120):
+async def send_file(mesh,peer,root,inbox,*,endpoint=None,transfer_id=None,timeout=120,_progress=None,_cancel=None):
     if sys.platform != "linux":
         raise MeshError("UNSUPPORTED_OPERATION")
     if not isinstance(inbox,str) or not _INBOX.fullmatch(inbox):
@@ -257,6 +288,9 @@ async def send_file(mesh,peer,root,inbox,*,endpoint=None,transfer_id=None,timeou
         raise MeshError("INVALID_ARGUMENT")
     manifest=await asyncio.to_thread(build_manifest,root)
     digest=manifest_digest(manifest)
+    total=sum(entry["size"] for entry in manifest["entries"] if entry["kind"]=="file")
+    if _progress is not None:
+        _progress.update(stage="offering",total_bytes=total)
     if peer not in mesh.identity.trust or mesh.identity.trust[peer]["blocked"]:
         raise MeshError("UNAUTHENTICATED")
     host,port=endpoint or mesh.endpoints[peer]
@@ -279,7 +313,29 @@ async def send_file(mesh,peer,root,inbox,*,endpoint=None,transfer_id=None,timeou
             if reply["type"]!="FILE_ACCEPT" or set(info)!={"transfer_id","missing","credit_bytes"} or info["transfer_id"]!=transfer_id or not isinstance(info["missing"],list) or type(info["credit_bytes"]) is not int or not 1 <= info["credit_bytes"] <= 262144:
                 raise MeshError("INVALID_FRAME")
             entries={e["path"]:e for e in manifest["entries"] if e["kind"]=="file"}
+            missing_bytes=0
+            for item in info["missing"]:
+                if isinstance(item,dict) and item.get("path") in entries and isinstance(item.get("ranges"),list):
+                    entry=entries[item["path"]]
+                    for pair in item["ranges"]:
+                        if isinstance(pair,list) and len(pair)==2 and all(type(n) is int for n in pair) and 0<=pair[0]<=pair[1]<=len(entry["chunks"]):
+                            missing_bytes+=sum(min(CHUNK_SIZE,entry["size"]-index*CHUNK_SIZE) for index in range(pair[0],pair[1]))
+            if _progress is not None:
+                _progress.update(stage="transferring",verified_bytes=max(0,total-missing_bytes))
             credit=info["credit_bytes"]
+            async def check_cancel():
+                if _cancel is not None and _cancel.is_set():
+                    cancel=frame("CANCEL",{"target":request["id"]})
+                    await mesh._write(writer,cancel)
+                    try:
+                        async with asyncio.timeout(2):
+                            response=await read_frame(reader)
+                        if response.get("reply_to")!=cancel["id"] or response["type"]!="ACK":
+                            raise MeshError("INVALID_FRAME")
+                    except (TimeoutError,asyncio.IncompleteReadError):
+                        pass
+                    if _progress is not None: _progress["stage"]="cancelled"
+                    raise MeshError("CANCELLED")
             seen=set()
             for item in info["missing"]:
                 if not isinstance(item,dict) or set(item)!={"path","ranges"} or item["path"] not in entries or item["path"] in seen or not isinstance(item["ranges"],list):
@@ -292,6 +348,7 @@ async def send_file(mesh,peer,root,inbox,*,endpoint=None,transfer_id=None,timeou
                         raise MeshError("INVALID_FRAME")
                     previous=pair[1]
                     for index in range(pair[0],pair[1]):
+                        await check_cancel()
                         fd=_open_source(root,item["path"])
                         try:
                             data=os.pread(fd,min(CHUNK_SIZE,entry["size"]-index*CHUNK_SIZE),index*CHUNK_SIZE)
@@ -313,6 +370,10 @@ async def send_file(mesh,peer,root,inbox,*,endpoint=None,transfer_id=None,timeou
                         if ack["type"]!="ACK" or set(ack["body"])!={"status","credit_bytes"} or ack["body"]["status"] not in ("accepted","duplicate") or ack["body"]["credit_bytes"]!=size:
                             raise MeshError("INVALID_FRAME")
                         credit+=size
+                        if _progress is not None:
+                            _progress["verified_bytes"]+=len(data)
+            await check_cancel()
+            if _progress is not None: _progress["stage"]="committing"
             commit=frame("FILE_COMMIT",{"transfer_id":transfer_id,"manifest_sha256":digest})
             await mesh._write(writer,commit)
             result=await read_frame(reader)
@@ -320,6 +381,8 @@ async def send_file(mesh,peer,root,inbox,*,endpoint=None,transfer_id=None,timeou
             if result["type"]=="ERROR": raise remote_error(result)
             if result["type"]!="FILE_RESULT" or result["body"]!={"transfer_id":transfer_id,"status":"completed","manifest_sha256":digest}:
                 raise MeshError("INVALID_FRAME")
+            if _progress is not None:
+                _progress.update(stage="completed",verified_bytes=total)
             return result["body"]
     except TimeoutError as exc:
         raise MeshError("TIMEOUT") from exc

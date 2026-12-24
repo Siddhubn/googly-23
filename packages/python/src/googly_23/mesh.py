@@ -766,6 +766,9 @@ class Mesh:
     async def send_file(self, peer, root, inbox, *, endpoint=None, transfer_id=None, timeout=120):
         from .file_transfer import send_file
         return await send_file(self,peer,root,inbox,endpoint=endpoint,transfer_id=transfer_id,timeout=timeout)
+    def start_file_transfer(self, peer, root, inbox, *, endpoint=None, transfer_id=None, timeout=120):
+        from .file_transfer import FileTransfer
+        return FileTransfer(self,peer,root,inbox,endpoint=endpoint,transfer_id=transfer_id,timeout=timeout)
     def register_rpc_stream(self, method, handler, *, version="1", description=""):
         if method in self.capabilities_registry:
             raise ValueError("method")

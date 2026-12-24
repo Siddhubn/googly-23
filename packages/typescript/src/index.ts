@@ -231,6 +231,19 @@ export class RpcStream implements AsyncIterableIterator<Json> {
   }
   async return(){await this.close();return {done:true,value:undefined} as IteratorResult<Json>;}
 }
+export interface FileProgress {transferId:string;stage:"manifest"|"offering"|"transferring"|"committing"|"completed"|"cancelled";verifiedBytes:number;totalBytes:number}
+export class FileTransfer {
+  private state:FileProgress;
+  private cancellation={requested:false};
+  private task:Promise<{transfer_id:string;status:"completed";manifest_sha256:string}>;
+  constructor(mesh:Mesh,peer:string,root:string,inbox:string,endpoint?:{host:string;port:number},id:string=randomUUID(),timeoutMs=30000){
+    this.state={transferId:id,stage:"manifest",verifiedBytes:0,totalBytes:0};
+    this.task=mesh.sendFile(peer,root,inbox,endpoint,id,timeoutMs,this.state,this.cancellation);
+  }
+  progress(){return {...this.state};}
+  wait(){return this.task;}
+  async cancel(){this.cancellation.requested=true;try{await this.task;}catch(error){if(!(error instanceof MeshError&&error.code==="CANCELLED"))throw error;}}
+}
 export class Mesh {
   private server?:tls.Server;
   private discovery?:Discovery;
@@ -333,7 +346,7 @@ export class Mesh {
   forgetSocket(socket:tls.TLSSocket){this.sockets.delete(socket);}
   async configureInbox(name:string,root:string,accept:(peer:string,manifest:FileManifest)=>boolean|Promise<boolean>){
     if(typeof accept!=="function")throw new MeshError("INVALID_ARGUMENT");
-    this.fileInboxes.set(name,{root:await prepareInbox(name,root),accept});
+    this.fileInboxes.set(name,{root:await prepareInbox(name,root,this.fileActive.size===0),accept});
   }
   private peer(s:tls.TLSSocket,expected?:string){
     if(!s.authorized || s.alpnProtocol!=="googly-23/1") throw new MeshError("UNAUTHENTICATED");
@@ -514,6 +527,10 @@ export class Mesh {
             await commitFile(inbox.root,stage,manifest,b.transfer_id);
             await write(s,frame("FILE_RESULT",{transfer_id:b.transfer_id,status:"completed",manifest_sha256:digest},{reply_to:current.id}));
             return;
+          } else if(current.type==="CANCEL"){
+            if(Object.keys(current.body).join(",")!=="target"||current.body.target!==offer.id||current.reply_to)throw new MeshError("INVALID_FRAME");
+            await write(s,frame("ACK",{status:"accepted"},{reply_to:current.id}));
+            return;
           } else throw new MeshError("UNSUPPORTED_OPERATION");
         }
       } finally {this.fileActive.delete(key);}
@@ -681,10 +698,16 @@ export class Mesh {
     } catch(error){socket.destroy();this.sockets.delete(socket);throw error;}
     finally {clearTimeout(timer);}
   }
-  async sendFile(peer:string,root:string,inbox:string,endpoint?:{host:string;port:number},id:string=randomUUID(),timeoutMs=30000){
+  startFileTransfer(peer:string,root:string,inbox:string,endpoint?:{host:string;port:number},id:string=randomUUID(),timeoutMs=30000){
+    return new FileTransfer(this,peer,root,inbox,endpoint,id,timeoutMs);
+  }
+  async sendFile(peer:string,root:string,inbox:string,endpoint?:{host:string;port:number},id:string=randomUUID(),timeoutMs=30000,
+    progress?:FileProgress,cancellation?:{requested:boolean}){
     if(process.platform!=="linux")throw new MeshError("UNSUPPORTED_OPERATION");
     if(typeof inbox!=="string"||!inboxName.test(inbox)||!transferId.test(id))throw new MeshError("INVALID_ARGUMENT");
     const manifest=await buildManifest(root),digest=manifestDigest(manifest);
+    const total=manifest.entries.reduce((sum,entry)=>sum+(entry.kind==="file"?entry.size:0),0);
+    if(progress){progress.stage="offering";progress.totalBytes=total;}
     if(!this.allowedPeer(peer))throw new MeshError("UNAUTHENTICATED");
     const target=endpoint??this.endpoints.get(peer);if(!target)throw new MeshError("UNAVAILABLE");
     const socket=tls.connect({...this.options(),...target,servername:undefined,checkServerIdentity:()=>undefined});
@@ -705,7 +728,28 @@ export class Mesh {
       if(reply.type!=="FILE_ACCEPT" || Object.keys(info).sort().join(",")!=="credit_bytes,missing,transfer_id" || info.transfer_id!==id ||
         !Array.isArray(info.missing)||!Number.isSafeInteger(info.credit_bytes)||info.credit_bytes<1||info.credit_bytes>262144)throw new MeshError("INVALID_FRAME");
       const entries=new Map(manifest.entries.filter((e):e is import("./files.js").FileEntry=>e.kind==="file").map(e=>[e.path,e]));
+      let missingBytes=0;
+      for(const item of info.missing){
+        if(item&&typeof item==="object"&&entries.has(item.path)&&Array.isArray(item.ranges)){
+          const entry=entries.get(item.path)!;
+          for(const pair of item.ranges)if(Array.isArray(pair)&&pair.length===2&&pair.every(Number.isSafeInteger)&&pair[0]>=0&&pair[0]<=pair[1]&&pair[1]<=entry.chunks.length)
+            for(let index=pair[0];index<pair[1];index++)missingBytes+=Math.min(65536,entry.size-index*65536);
+        }
+      }
+      if(progress){progress.stage="transferring";progress.verifiedBytes=Math.max(0,total-missingBytes);}
       let credit=info.credit_bytes;const seen=new Set<string>();
+      const checkCancel=async()=>{
+        if(cancellation?.requested){
+          const request=frame("CANCEL",{target:offer.id});await write(socket,request);
+          let cancelTimer:ReturnType<typeof setTimeout>|undefined;
+          try {const reply=await Promise.race([reader.read(),new Promise<never>((_resolve,reject)=>{
+            cancelTimer=setTimeout(()=>reject(new MeshError("TIMEOUT")),2000);
+          })]);if(reply.reply_to!==request.id||reply.type!=="ACK")throw new MeshError("INVALID_FRAME");}
+          catch {} finally {if(cancelTimer)clearTimeout(cancelTimer);}
+          if(progress)progress.stage="cancelled";
+          throw new MeshError("CANCELLED");
+        }
+      };
       for(const item of info.missing){
         if(!item||typeof item!=="object"||Object.keys(item).sort().join(",")!=="path,ranges"||!entries.has(item.path)||seen.has(item.path)||!Array.isArray(item.ranges))throw new MeshError("INVALID_FRAME");
         seen.add(item.path);const entry=entries.get(item.path)!;let previous=0;
@@ -713,6 +757,7 @@ export class Mesh {
           if(!Array.isArray(pair)||pair.length!==2||!pair.every(Number.isSafeInteger)||pair[0]<previous||pair[0]>=pair[1]||pair[1]>entry.chunks.length)throw new MeshError("INVALID_FRAME");
           previous=pair[1];
           for(let index=pair[0];index<pair[1];index++){
+            await checkCancel();
             const data=await sourceChunk(root,item.path,index,Math.min(65536,entry.size-index*65536));
             const chunkDigest=digestBytes(data);
             if(chunkDigest!==entry.chunks[index])throw new MeshError("INTEGRITY_FAILED");
@@ -725,14 +770,18 @@ export class Mesh {
             if(ack.type!=="ACK"||Object.keys(ack.body).sort().join(",")!=="credit_bytes,status"||
               !["accepted","duplicate"].includes(ack.body.status)||ack.body.credit_bytes!==size)throw new MeshError("INVALID_FRAME");
             credit+=size;
+            if(progress)progress.verifiedBytes+=data.length;
           }
         }
       }
+      await checkCancel();
+      if(progress)progress.stage="committing";
       const commit=frame("FILE_COMMIT",{transfer_id:id,manifest_sha256:digest});await write(socket,commit);
       const result=await reader.read();
       if(result.reply_to!==commit.id)throw new MeshError("INVALID_FRAME");
       if(result.type==="ERROR")throw remoteError(result);
       if(result.type!=="FILE_RESULT"||JSON.stringify(result.body)!==JSON.stringify({transfer_id:id,status:"completed",manifest_sha256:digest}))throw new MeshError("INVALID_FRAME");
+      if(progress){progress.stage="completed";progress.verifiedBytes=total;}
       return result.body as {transfer_id:string;status:"completed";manifest_sha256:string};
     } finally {clearTimeout(timer);socket.destroy();this.sockets.delete(socket);}
   }

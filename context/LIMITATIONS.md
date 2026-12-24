@@ -71,8 +71,9 @@ receiver-approved directory transfer. FILE_OFFER/ACCEPT/CHUNK/COMMIT/RESULT,
 verified staging and same-owner restart resume passed four local language
 pairings. The bounded single-frame manifest has a 512 KiB JSON limit and 4096
 entries; multi-GiB pagination is absent. Quota reservation is per inbox, not
-yet aggregate across the profile. Stale staging has no 24-hour sweeper, and
-the sender has no progress handle or wire CANCEL. A process running as the same
+yet aggregate across the profile. Sender handles report verified bytes and
+send cooperative CANCEL between chunks. Inbox setup removes UUID staging
+older than 24 hours, but there is no background sweeper. A process running as the same
 OS user must not modify the private staging or inbox directory concurrently;
 race resistance against that adversary is unproven. Windows and macOS path
 safety is unverified, so the Node receiver rejects file configuration there.

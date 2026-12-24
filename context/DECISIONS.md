@@ -198,3 +198,13 @@ polls status with a task handle. State is bounded and memory-only, and the
 initial deadline ceiling is 30 seconds. Durable leases, callbacks, approval
 and retries require a separate follow-up design and tests; this slice does
 not promise exactly-once effects.
+
+## ADR-027: Cooperative file cancellation and verified progress
+
+File transfer handles expose a local snapshot of bytes whose chunk ACK was
+received and a cancellable wait. When cancellation is observed between chunks,
+the sender sends CANCEL targeting the original FILE_OFFER ID; the receiver ACKs
+and retains verified staging for a later same-owner resume. An already
+completed transfer is not reversed. On inbox configuration, both SDKs remove
+inactive UUID staging directories whose directory mtime is older than 24
+hours. No background sweeper runs, and aggregate profile quota remains open.

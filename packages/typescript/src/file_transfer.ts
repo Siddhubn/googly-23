@@ -11,7 +11,7 @@ export const inboxName=/^[a-z0-9_-]{1,64}$/;
 const hash=(data:Uint8Array)=>createHash("sha256").update(data).digest("hex");
 export type Missing={path:string;ranges:[number,number][]};
 
-export async function configureInbox(name:string,root:string){
+export async function configureInbox(name:string,root:string,cleanup=true){
   if(!inboxName.test(name) || process.platform!=="linux")throw new MeshError("INVALID_ARGUMENT");
   const path=resolve(root);
   await mkdir(path,{recursive:true,mode:0o700});
@@ -21,6 +21,11 @@ export async function configureInbox(name:string,root:string){
   await mkdir(stage,{recursive:true,mode:0o700});
   const staging=await lstat(stage);
   if(!staging.isDirectory()||staging.isSymbolicLink()||(staging.mode&0o077))throw new MeshError("FORBIDDEN");
+  if(cleanup)for(const child of await readdir(stage)){
+    if(!transferId.test(child))continue;
+    const path=join(stage,child),info=await lstat(path);
+    if(info.isDirectory()&&!info.isSymbolicLink()&&Date.now()-info.mtimeMs>86400000)await rm(path,{recursive:true,force:true});
+  }
   return path;
 }
 

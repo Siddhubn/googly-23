@@ -23,7 +23,14 @@ merged through [PR #3](https://github.com/Siddhubn/googly-23/pull/3) at
 - MD-02 private-interface validation: a Linux non-loopback container bridge carried mutual TLS messages in both language directions and DNS-SD hints in both directions after fixing strict query handling. This is not a physical two-device LAN or alternate-platform result. See [private interface evidence](VERIFICATION_PRIVATE_INTERFACE_2026-12-24.md).
 - MD-05 partial: registered RPC and capability listing with per-method grants. Receivers enforce RPC deadlines and an eight-handler admission cap in both SDKs. JSON streaming RPC now has pull-driven frame credits, cancellation and per-chunk grant checks in both SDKs. Schema validation, binary streaming and multiplexed sessions remain pending. See [RPC deadline evidence](VERIFICATION_RPC_DEADLINES_2026-12-23.md) and [stream evidence](VERIFICATION_STREAMING_RPC_2026-12-24.md).
 - MD-07 partial: authenticated standalone capability advertisement, prefix filtering, availability and bounded metadata/list size in both SDKs. Four language pairings passed locally. See [capability evidence](VERIFICATION_CAPABILITIES_2026-12-23.md).
-- MD-06 partial: deterministic bounded manifest creation and validation in both SDKs, with a shared canonicalization fixture and unsafe path/link rejection. Linux source SDKs now support receiver-approved, grant-gated directory transfer with verified chunk staging, same-owner resume across receiver restart and verified commit. Four language pairings and both cross-language restart directions passed on loopback. See [transfer evidence](VERIFICATION_FILE_TRANSFER_2026-12-24.md). Pagination, progress, wire cancellation, stale staging cleanup and platform validation remain pending.
+- MD-06 partial: deterministic bounded manifests and Linux receiver-approved,
+  grant-gated directory transfer with verified staging, same-owner restart
+  resume and verified commit in both SDKs. Four language pairings and both
+  cross-language restart directions passed. Sender handles now report verified
+  byte progress and cooperate with wire CANCEL; inbox setup expires staging
+  older than 24 hours. See [transfer evidence](VERIFICATION_FILE_TRANSFER_2026-12-24.md)
+  and [lifecycle evidence](VERIFICATION_FILE_LIFECYCLE_2026-12-24.md).
+  Manifest pagination, aggregate quota and platform validation remain pending.
 - 13 local source capabilities are exercised in matching Python and Node quickstarts. The numbered demos cover local identities/invitations/pairing/grants, mutual TLS, JSON/binary messaging and receipt, request/reply, authenticated capability listing, registered RPC, and local manifest hashing. This does not imply LAN testing or file transfer.
 - MD-03 partial: JSON/binary messages, ACK, bounded inbox, in-memory dedup,
   request/reply with registered handler, and bounded per-peer broadcast fanout
@@ -76,7 +83,7 @@ See [plain-language video evidence](VERIFICATION_PLAIN_LANGUAGE_VIDEO_2026-12-23
 ## Next actions
 1. Test DNS-SD on a physical private IPv4 LAN with two devices and across OS interfaces.
 2. Extend persistent sessions to all operations, bounded handshake admission and reconnect lifecycle.
-3. Complete file cancellation, progress and quota hardening, then event session lifecycle, with cross-language security tests.
+3. Complete file pagination and aggregate quota hardening, then event session lifecycle, with cross-language security tests.
 
 ## Public distribution
 
