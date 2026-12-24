@@ -49,6 +49,55 @@ class Wire(unittest.TestCase):
                         decode(raw)
 
 class Interop(unittest.IsolatedAsyncioTestCase):
+    async def test_streaming_rpc(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            python_peer=await Mesh(Path(tmp)/"python").start()
+            node_peer=await Node().start(Path(tmp)/"node")
+            async def generate(_peer, value):
+                for index in range(value["count"]):
+                    yield {"index":index,"text":"x"*(index*500)} if value.get("vary") else {"index":index}
+            python_peer.register_rpc_stream("test.stream",generate)
+            try:
+                invitation=node_peer.info["invite"]
+                python_peer.pair(invitation,verified_fingerprint=invitation["cert_sha256"],grants=["rpc.invoke:test.stream"])
+                await node_peer.cmd(op="pair",invite=python_peer.export_invitation(),grants=["rpc.invoke:test.stream"])
+                async with await python_peer.invoke_stream(node_peer.id,"test.stream",{"count":3},endpoint=("127.0.0.1",node_peer.port)) as stream:
+                    self.assertEqual([item async for item in stream],[{"index":0},{"index":1},{"index":2}])
+                async with await python_peer.invoke_stream(node_peer.id,"test.stream",{"count":3,"vary":True},endpoint=("127.0.0.1",node_peer.port)) as stream:
+                    self.assertEqual([len(item["text"]) async for item in stream],[0,500,1000])
+                async with await python_peer.invoke_stream(node_peer.id,"test.stream",{"count":0},endpoint=("127.0.0.1",node_peer.port)) as stream:
+                    self.assertEqual([item async for item in stream],[])
+                stream=await python_peer.invoke_stream(node_peer.id,"test.stream",{"count":100},endpoint=("127.0.0.1",node_peer.port))
+                self.assertEqual(await anext(stream),{"index":0})
+                await stream.close()
+                self.assertEqual(await node_peer.cmd(op="activeHandlers"),0)
+                stream=await python_peer.invoke_stream(node_peer.id,"test.stream",{"count":3},endpoint=("127.0.0.1",node_peer.port))
+                self.assertEqual(await anext(stream),{"index":0})
+                self.assertTrue(await node_peer.cmd(op="grant",peer=python_peer.id,grants=[]))
+                with self.assertRaises(MeshError) as denied_stream:
+                    await anext(stream)
+                self.assertEqual(denied_stream.exception.code,"FORBIDDEN")
+                self.assertTrue(await node_peer.cmd(op="grant",peer=python_peer.id,grants=["rpc.invoke:test.stream"]))
+                endpoint={"host":"127.0.0.1","port":python_peer.port}
+                self.assertTrue(await node_peer.cmd(op="streamOpen",key="one",peer=python_peer.id,value={"count":3},endpoint=endpoint))
+                for index in range(3):
+                    self.assertEqual(await node_peer.cmd(op="streamNext",key="one"),{"done":False,"value":{"index":index}})
+                self.assertEqual(await node_peer.cmd(op="streamNext",key="one"),{"done":True})
+                self.assertTrue(await node_peer.cmd(op="streamOpen",key="vary",peer=python_peer.id,value={"count":3,"vary":True},endpoint=endpoint))
+                self.assertEqual([len((await node_peer.cmd(op="streamNext",key="vary"))["value"]["text"]) for _ in range(3)],[0,500,1000])
+                self.assertEqual(await node_peer.cmd(op="streamNext",key="vary"),{"done":True})
+                self.assertTrue(await node_peer.cmd(op="streamOpen",key="cancel",peer=python_peer.id,value={"count":100},endpoint=endpoint))
+                self.assertEqual((await node_peer.cmd(op="streamNext",key="cancel"))["value"],{"index":0})
+                self.assertTrue(await node_peer.cmd(op="streamClose",key="cancel"))
+                self.assertTrue(await node_peer.cmd(op="streamOpen",key="revoke",peer=python_peer.id,value={"count":3},endpoint=endpoint))
+                self.assertEqual((await node_peer.cmd(op="streamNext",key="revoke"))["value"],{"index":0})
+                python_peer.grant(node_peer.id,[])
+                self.assertEqual((await node_peer.cmd(op="streamNext",key="revoke"))["error"],"FORBIDDEN")
+                denied=await node_peer.cmd(op="streamOpen",key="deny",peer=python_peer.id,value={"count":1},endpoint=endpoint)
+                self.assertEqual(denied["error"],"FORBIDDEN")
+            finally:
+                await asyncio.gather(python_peer.close(),node_peer.close())
+
     async def test_persistent_message_sessions(self):
         with tempfile.TemporaryDirectory() as tmp:
             python_peer=await Mesh(Path(tmp)/"python").start()

@@ -13,9 +13,13 @@ mesh.registerRpc('test.slow',async (_peer,_v,context)=>new Promise(resolve=>{
   const timer=setTimeout(()=>resolve('late'),_v?.hold?2500:1000);
   context.signal.addEventListener('abort',()=>{clearTimeout(timer);resolve('cancelled');},{once:true});
 }));
+mesh.registerRpcStream('test.stream',async function*(_peer,value){
+  for(let i=0;i<value.count;i++)yield value.vary?{index:i,text:'x'.repeat(i*500)}:{index:i};
+});
 await mesh.start();
 const messages=mesh.messages();
 const subscriptions=new Map();
+const streams=new Map();
 console.log(JSON.stringify({id:mesh.id,port:mesh.port,invite:mesh.exportInvitation()}));
 for await (const line of readline.createInterface({input:process.stdin})) {
   try {
@@ -37,6 +41,9 @@ for await (const line of readline.createInterface({input:process.stdin})) {
     else if(c.op==='capabilities') result=await mesh.capabilities(c.peer,c.endpoint,c.filter);
     else if(c.op==='advertise') {mesh.advertise(c.capability);result=true;}
     else if(c.op==='invoke') result=await mesh.invoke(c.peer,c.method,c.value,c.endpoint);
+    else if(c.op==='streamOpen') {streams.set(c.key,await mesh.invokeStream(c.peer,'test.stream',c.value,c.endpoint));result=true;}
+    else if(c.op==='streamNext') result=await streams.get(c.key).next();
+    else if(c.op==='streamClose') {await streams.get(c.key).close();streams.delete(c.key);result=true;}
     else if(c.op==='activeHandlers') result=mesh.activeHandlers;
     else if(c.op==='receive') result=mesh.receive()??null;
     else if(c.op==='nextMessage') result=(await messages.next()).value??null;

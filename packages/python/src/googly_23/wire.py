@@ -64,8 +64,12 @@ def encode(o):
     return struct.pack(">I", len(b))+b
 
 async def read_frame(reader):
+    frame, _ = await read_frame_sized(reader)
+    return frame
+
+async def read_frame_sized(reader):
     h = await reader.readexactly(4)
     n = int.from_bytes(h, "big")
     if not 1 <= n <= MAX:
         raise ValueError("length")
-    return decode(h + await reader.readexactly(n))
+    return decode(h + await reader.readexactly(n)), n

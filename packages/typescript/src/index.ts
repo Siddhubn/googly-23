@@ -54,6 +54,7 @@ function unpack(b:Record<string,any>):Json|Uint8Array {
 class Reader {
   private it:AsyncIterator<Buffer>;
   private buf=Buffer.alloc(0);
+  lastSize=0;
   constructor(socket:tls.TLSSocket){this.it=socket[Symbol.asyncIterator]();}
   async read():Promise<Frame>{
     while(this.buf.length<4 || this.buf.length<4+this.buf.readUInt32BE(0)) {
@@ -63,6 +64,7 @@ class Reader {
       if(this.buf.length>MAX+4+65536) throw Error("buffer");
     }
     const n=this.buf.readUInt32BE(0)+4;
+    this.lastSize=n-4;
     const out=decode(this.buf.subarray(0,n)); this.buf=this.buf.subarray(n); return out;
   }
 }
@@ -178,6 +180,54 @@ export class MessageSession {
     } catch {} finally {this.abort();}
   }
 }
+export class RpcStream implements AsyncIterableIterator<Json> {
+  private seq=0;
+  private lastSize=0;
+  private closed=false;
+  private reading=false;
+  constructor(private mesh:Mesh,private peer:string,private requestId:string,private streamId:string,
+    private socket:tls.TLSSocket,private reader:Reader,private timeoutMs:number){}
+  [Symbol.asyncIterator](){return this;}
+  async next():Promise<IteratorResult<Json>>{
+    if(this.closed)return {done:true,value:undefined};
+    if(this.reading)throw new MeshError("CONFLICT");
+    this.reading=true;
+    let timer:ReturnType<typeof setTimeout>|undefined;
+    try {
+      if(this.lastSize){await write(this.socket,frame("STREAM_CREDIT",{bytes:this.lastSize},{stream:this.streamId}));this.lastSize=0;}
+      const incoming=await Promise.race([
+        this.reader.read(),
+        new Promise<never>((_resolve,reject)=>{timer=setTimeout(()=>reject(new MeshError("TIMEOUT")),this.timeoutMs);})
+      ]);
+      if(incoming.stream!==this.streamId || incoming.seq!==this.seq || incoming.reply_to!==undefined)throw new MeshError("INVALID_FRAME");
+      if(incoming.type==="STREAM_END"){
+        if(incoming.body.status==="ok" && Object.keys(incoming.body).length===1){await this.close(false);return {done:true,value:undefined};}
+        if(incoming.body.status==="error" && Object.keys(incoming.body).sort().join(",")==="error,status"){
+          const error=remoteError({body:incoming.body.error,reply_to:this.requestId} as Frame);
+          await this.close(false);throw error;
+        }
+        throw new MeshError("INVALID_FRAME");
+      }
+      if(incoming.type!=="STREAM_DATA" || Object.keys(incoming.body).join(",")!=="data" || this.reader.lastSize>262144)throw new MeshError("INVALID_FRAME");
+      this.seq++;this.lastSize=this.reader.lastSize;
+      return {done:false,value:incoming.body.data as Json};
+    } catch(error){await this.close(false);throw error;}
+    finally {if(timer)clearTimeout(timer);this.reading=false;}
+  }
+  async close(cancel=true){
+    if(this.closed)return;
+    this.closed=true;
+    if(cancel && !this.reading && !this.socket.destroyed){
+      let timer:ReturnType<typeof setTimeout>|undefined;
+      try {await Promise.race([
+        (async()=>{await write(this.socket,frame("CANCEL",{target:this.requestId}));await this.reader.read();})(),
+        new Promise<never>((_resolve,reject)=>{timer=setTimeout(()=>reject(Error("timeout")),2000);})
+      ]);} catch {} finally {if(timer)clearTimeout(timer);}
+    }
+    this.socket.destroy();this.mesh.forgetSocket(this.socket);
+  }
+  async return(){await this.close();return {done:true,value:undefined} as IteratorResult<Json>;}
+}
 export class Mesh {
   private server?:tls.Server;
   private discovery?:Discovery;
@@ -190,6 +240,7 @@ export class Mesh {
   private seen=new Map<string,number>();
   private handler?: (peer:string,value:Json|Uint8Array,context:RequestContext)=>Promise<Json|Uint8Array>;
   private rpcHandlers=new Map<string,(peer:string,params:Json,context:RequestContext)=>Promise<Json>>();
+  private rpcStreamHandlers=new Map<string,(peer:string,params:Json,context:RequestContext)=>AsyncIterable<Json>>();
   private activeHandlers=0;
   private capabilityMap=new Map<string,Capability>();
   private subscriptions=new Map<string,Map<tls.TLSSocket,string>>();
@@ -273,6 +324,7 @@ export class Mesh {
   allowed(peer:string,action:string){const trust=this.identity.trust[peer];return !!trust && !trust.blocked && trust.grants.includes(action);}
   allowedPeer(peer:string){const trust=this.identity.trust[peer];return !!trust && !trust.blocked;}
   forgetSession(peer:string,session:MessageSession){if(this.sessions.get(peer)===session)this.sessions.delete(peer);}
+  forgetSocket(socket:tls.TLSSocket){this.sockets.delete(socket);}
   private peer(s:tls.TLSSocket,expected?:string){
     if(!s.authorized || s.alpnProtocol!=="googly-23/1") throw new MeshError("UNAUTHENTICATED");
     const raw=s.getPeerCertificate().raw;
@@ -362,6 +414,40 @@ export class Mesh {
       }
     } finally {if(this.inboundSessions.get(peer)===s)this.inboundSessions.delete(peer);}
   }
+  private async serveRpcStream(peer:string,r:Reader,s:tls.TLSSocket,request:Frame,
+    handler:(peer:string,params:Json,context:RequestContext)=>AsyncIterable<Json>,deadlineMs:number){
+    const streamId=randomUUID(),controller=new AbortController();
+    let seq=0,creditBalance=0;
+    const timer=setTimeout(()=>{controller.abort();s.destroy();},deadlineMs);
+    await write(s,frame("STREAM_OPEN",{kind:"json"},{reply_to:request.id,stream:streamId}));
+    try {
+      const iterator=handler(peer,request.body.params,{requestId:request.id,signal:controller.signal})[Symbol.asyncIterator]();
+      try {
+        for(;;){
+          const control=await r.read();
+          if(control.type==="CANCEL" && Object.keys(control.body).join(",")==="target" && control.body.target===request.id){
+            controller.abort();await write(s,frame("ACK",{status:"accepted"},{reply_to:control.id}));return;
+          }
+          if(control.type!=="STREAM_CREDIT" || control.stream!==streamId || control.reply_to!==undefined || control.seq!==undefined ||
+             Object.keys(control.body).join(",")!=="bytes" || !Number.isSafeInteger(control.body.bytes) || control.body.bytes<1 || control.body.bytes>262144)
+            throw new MeshError("INVALID_FRAME");
+          creditBalance+=control.body.bytes;
+          if(creditBalance>262144)throw new MeshError("INVALID_FRAME");
+          if(!this.allowed(peer,"rpc.invoke:"+request.body.method))throw new MeshError("FORBIDDEN");
+          const item=await iterator.next();
+          if(item.done){await write(s,frame("STREAM_END",{status:"ok"},{stream:streamId,seq}));return;}
+          const data=frame("STREAM_DATA",{data:item.value},{stream:streamId,seq});
+          const size=encode(data).length-4;
+          if(size>creditBalance || size>65536)throw new MeshError("RESOURCE_EXHAUSTED");
+          await write(s,data);creditBalance-=size;seq++;
+        }
+      } finally {if(iterator.return)await iterator.return();}
+    } catch(error){
+      if(s.destroyed)return;
+      const code=error instanceof MeshError?error.code:"INTERNAL";
+      await write(s,frame("STREAM_END",{status:"error",error:{code,message:"Stream failed",retryable:false}},{stream:streamId,seq}));
+    } finally {clearTimeout(timer);}
+  }
   private async accept(s:tls.TLSSocket){
     const peer=this.peer(s),r=new Reader(s); await this.hello(r,s,peer);
     const f=await r.read(),action=f.type==="MESSAGE"?"message.receive":f.type==="REQUEST"?"message.request":f.type==="CAP_LIST"?"capability.list":f.type==="RPC_REQUEST"?"rpc.invoke:"+String(f.body.method??""):"";
@@ -398,20 +484,26 @@ export class Mesh {
       await write(s,frame("CAP_RESULT",{items},{reply_to:f.id}));return;
     }
     if(f.type==="RPC_REQUEST"){
-      if(Object.keys(f.body).sort().join(",")!=="method,params,streaming,timeout_ms"||f.body.streaming!==false||
+      if(Object.keys(f.body).sort().join(",")!=="method,params,streaming,timeout_ms"||typeof f.body.streaming!=="boolean"||
          !Number.isInteger(f.body.timeout_ms)||f.body.timeout_ms<1||f.body.timeout_ms>120000)throw Error("body");
-      const fn=this.rpcHandlers.get(f.body.method);
+      const fn=f.body.streaming?this.rpcStreamHandlers.get(f.body.method):this.rpcHandlers.get(f.body.method);
       if(!fn){await write(s,frame("ERROR",{code:"NOT_FOUND",message:"Capability unavailable",retryable:false},{reply_to:f.id}));return;}
       if(this.activeHandlers>=8){await write(s,frame("ERROR",{code:"BUSY",message:"Handler limit",retryable:true},{reply_to:f.id}));return;}
       this.activeHandlers++;
       s.setTimeout(f.body.timeout_ms+5000,()=>s.destroy());
+      if(f.body.streaming){
+        try {await this.serveRpcStream(peer,r,s,f,fn as (peer:string,params:Json,context:RequestContext)=>AsyncIterable<Json>,f.body.timeout_ms);}
+        finally {this.activeHandlers--;}
+        return;
+      }
       const controller=new AbortController();
       let timer:ReturnType<typeof setTimeout>|undefined;
       try {
         const deadline=new Promise<never>((_resolve,reject)=>{
           timer=setTimeout(()=>{reject(new MeshError("TIMEOUT"));controller.abort();},f.body.timeout_ms);
         });
-        const running=Promise.resolve().then(()=>fn(peer,f.body.params,{requestId:f.id,signal:controller.signal}));
+        const normalFn=fn as (peer:string,params:Json,context:RequestContext)=>Promise<Json>;
+        const running=Promise.resolve().then(()=>normalFn(peer,f.body.params,{requestId:f.id,signal:controller.signal}));
         void running.then(()=>{this.activeHandlers--;},()=>{this.activeHandlers--;});
         const result=await Promise.race([running,deadline]);
         if(!s.destroyed)await write(s,frame("RPC_RESULT",{value:result},{reply_to:f.id}));
@@ -462,6 +554,11 @@ export class Mesh {
     this.advertise({name:method,version:options.version??"1",description:options.description??"",streaming:false,available:true});
     this.rpcHandlers.set(method,handler);
   }
+  registerRpcStream(method:string,handler:(peer:string,params:Json,context:RequestContext)=>AsyncIterable<Json>,options:{version?:string;description?:string}={}){
+    if(this.capabilityMap.has(method))throw Error("method");
+    this.advertise({name:method,version:options.version??"1",description:options.description??"",streaming:true,available:true});
+    this.rpcStreamHandlers.set(method,handler);
+  }
   advertise(capability:Capability){
     const item=validateCapability(capability);
     if(this.rpcHandlers.has(item.name) || (!this.capabilityMap.has(item.name)&&this.capabilityMap.size>=128))throw new MeshError("RESOURCE_EXHAUSTED");
@@ -482,6 +579,28 @@ export class Mesh {
     const r=await this.exchange(peer,endpoint,f,timeoutMs);
     if(r?.type!=="RPC_RESULT"||Object.keys(r.body).join(",")!=="value")throw new MeshError("INVALID_FRAME");
     return r.body.value;
+  }
+  async invokeStream(peer:string,method:string,params:Json,endpoint?:{host:string;port:number},timeoutMs=10000):Promise<RpcStream>{
+    if(!this.allowedPeer(peer))throw new MeshError("UNAUTHENTICATED");
+    const target=endpoint??this.endpoints.get(peer);if(!target)throw new MeshError("UNAVAILABLE");
+    const socket=tls.connect({...this.options(),...target,servername:undefined,checkServerIdentity:()=>undefined});
+    this.sockets.add(socket);socket.on("error",()=>{});
+    const timer=setTimeout(()=>socket.destroy(Error("timeout")),timeoutMs);
+    try {
+      await new Promise<void>((resolve,reject)=>{socket.once("secureConnect",resolve);socket.once("error",reject);});
+      this.peer(socket,peer);const reader=new Reader(socket);await this.hello(reader,socket,peer);
+      const request=frame("RPC_REQUEST",{method,params,timeout_ms:timeoutMs,streaming:true});
+      await write(socket,request);
+      const reply=await reader.read();
+      if(reply.reply_to!==request.id)throw new MeshError("INVALID_FRAME");
+      if(reply.type==="ERROR")throw remoteError(reply);
+      if(reply.type!=="STREAM_OPEN" || Object.keys(reply.body).join(",")!=="kind" || reply.body.kind!=="json" || !reply.stream || reply.seq!==undefined)
+        throw new MeshError("INVALID_FRAME");
+      const stream=new RpcStream(this,peer,request.id,reply.stream,socket,reader,timeoutMs);
+      await write(socket,frame("STREAM_CREDIT",{bytes:262144},{stream:reply.stream}));
+      return stream;
+    } catch(error){socket.destroy();this.sockets.delete(socket);throw error;}
+    finally {clearTimeout(timer);}
   }
   onRequest(handler:(peer:string,value:Json|Uint8Array,context:RequestContext)=>Promise<Json|Uint8Array>){this.handler=handler;}
   private async exchange(peer:string,endpoint:{host:string;port:number}|undefined,f:Frame,timeoutMs:number){
