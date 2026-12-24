@@ -2,7 +2,9 @@ import * as tls from "node:tls";
 import { constants as cryptoConstants } from "node:crypto";
 import { isIP } from "node:net";
 import { Discovery } from "./discovery.js";
-import { randomUUID, X509Certificate } from "node:crypto";
+import { buildManifest, manifestDigest, type FileManifest } from "./files.js";
+import { configureInbox as prepareInbox, prepare as prepareFile, storeChunk, commit as commitFile, sourceChunk, inboxName, transferId } from "./file_transfer.js";
+import { createHash, randomUUID, X509Certificate } from "node:crypto";
 import { Identity, digest, type Invitation } from "./identity.js";
 import { decode, encode, MAX, type Frame } from "./wire.js";
 export { buildManifest, canonicalJson, manifestDigest, validateManifest, validatePath, CHUNK_SIZE } from "./files.js";
@@ -44,6 +46,7 @@ function frame(type:string,body:Record<string,any>,extra:Partial<Frame>={}):Fram
 function payload(v:Json|Uint8Array) {
   return v instanceof Uint8Array ? {kind:"binary",data:Buffer.from(v).toString("base64")} : {kind:"json",data:v};
 }
+const digestBytes=(data:Uint8Array)=>createHash("sha256").update(data).digest("hex");
 function unpack(b:Record<string,any>):Json|Uint8Array {
   if(b.kind==="binary" && typeof b.data==="string") {
     const v=Buffer.from(b.data,"base64"); if(v.length>65536 || v.toString("base64")!==b.data) throw Error("base64"); return v;
@@ -246,6 +249,9 @@ export class Mesh {
   private subscriptions=new Map<string,Map<tls.TLSSocket,string>>();
   private sessions=new Map<string,MessageSession>();
   private inboundSessions=new Map<string,tls.TLSSocket>();
+  private fileInboxes=new Map<string,{root:string;accept:(peer:string,manifest:FileManifest)=>boolean|Promise<boolean>}>();
+  private fileActive=new Set<string>();
+  private filePrepTail:Promise<void>=Promise.resolve();
   private constructor(private identity:Identity,public host:string,public port:number,lan:boolean){this.lan=lan;}
   static async create(opts:{directory:string;host?:string;port?:number;lan?:boolean}):Promise<Mesh>{
     const host=opts.host??"127.0.0.1";
@@ -325,6 +331,10 @@ export class Mesh {
   allowedPeer(peer:string){const trust=this.identity.trust[peer];return !!trust && !trust.blocked;}
   forgetSession(peer:string,session:MessageSession){if(this.sessions.get(peer)===session)this.sessions.delete(peer);}
   forgetSocket(socket:tls.TLSSocket){this.sockets.delete(socket);}
+  async configureInbox(name:string,root:string,accept:(peer:string,manifest:FileManifest)=>boolean|Promise<boolean>){
+    if(typeof accept!=="function")throw new MeshError("INVALID_ARGUMENT");
+    this.fileInboxes.set(name,{root:await prepareInbox(name,root),accept});
+  }
   private peer(s:tls.TLSSocket,expected?:string){
     if(!s.authorized || s.alpnProtocol!=="googly-23/1") throw new MeshError("UNAUTHENTICATED");
     const raw=s.getPeerCertificate().raw;
@@ -336,14 +346,19 @@ export class Mesh {
     return id;
   }
   private async hello(r:Reader,s:tls.TLSSocket,peer:string){
-    const h=frame("HELLO",{peer_id:this.id,min_version:1,max_version:1,extensions:{},max_frame:MAX});
+    const supported={files:1};
+    const h=frame("HELLO",{peer_id:this.id,min_version:1,max_version:1,extensions:supported,max_frame:MAX});
     await write(s,h); const other=await r.read(); const b=other.body;
     if(other.type!=="HELLO" || b.peer_id!==peer || b.min_version!==1 || b.max_version!==1 ||
-      !b.extensions || Object.keys(b.extensions).length || !Number.isInteger(b.max_frame) || b.max_frame<65536 || b.max_frame>MAX) throw Error("hello");
-    await write(s,frame("HELLO_ACK",{version:1,extensions:{},max_frame:b.max_frame},{reply_to:other.id}));
+      !b.extensions || typeof b.extensions!=="object" || Array.isArray(b.extensions) || Object.keys(b.extensions).length>32 ||
+      Object.entries(b.extensions).some(([k,v])=>k.length<1||k.length>128||!Number.isSafeInteger(v)||Number(v)<1||Number(v)>255) ||
+      !Number.isInteger(b.max_frame) || b.max_frame<65536 || b.max_frame>MAX) throw Error("hello");
+    const common=b.extensions.files===1?{files:1}:{};
+    await write(s,frame("HELLO_ACK",{version:1,extensions:common,max_frame:b.max_frame},{reply_to:other.id}));
     const ack=await r.read();
     if(ack.type!=="HELLO_ACK" || ack.reply_to!==h.id || ack.body.version!==1 || ack.body.max_frame!==MAX ||
-      !ack.body.extensions || Object.keys(ack.body.extensions).length) throw Error("ack");
+      !ack.body.extensions || JSON.stringify(ack.body.extensions)!==JSON.stringify(common)) throw Error("ack");
+    return common;
   }
   async connect(peer:string,endpoint?:{host:string;port:number},timeoutMs=10000):Promise<MessageSession>{
     const existing=this.sessions.get(peer);
@@ -448,9 +463,73 @@ export class Mesh {
       await write(s,frame("STREAM_END",{status:"error",error:{code,message:"Stream failed",retryable:false}},{stream:streamId,seq}));
     } finally {clearTimeout(timer);}
   }
+  private async serveFile(peer:string,r:Reader,s:tls.TLSSocket,offer:Frame){
+    let current=offer;
+    try {
+      const b=offer.body;
+      if(Object.keys(b).sort().join(",")!=="inbox,manifest,manifest_sha256,transfer_id" || offer.reply_to || offer.stream || offer.seq!==undefined ||
+        typeof b.transfer_id!=="string" || !transferId.test(b.transfer_id) || typeof b.inbox!=="string" || !inboxName.test(b.inbox) ||
+        typeof b.manifest_sha256!=="string" || !/^[0-9a-f]{64}$/.test(b.manifest_sha256))throw new MeshError("INVALID_FRAME");
+      if(!this.allowed(peer,"file.offer")||!this.allowed(peer,"file.receive:"+b.inbox))throw new MeshError("FORBIDDEN");
+      const inbox=this.fileInboxes.get(b.inbox);if(!inbox)throw new MeshError("NOT_FOUND");
+      let digest:string;
+      try {digest=manifestDigest(b.manifest);}catch {throw new MeshError("INVALID_ARGUMENT");}
+      if(digest!==b.manifest_sha256)throw new MeshError("INTEGRITY_FAILED");
+      const key=b.inbox+":"+b.transfer_id;
+      if(this.fileActive.has(key))throw new MeshError("BUSY",true);
+      let approvalTimer:ReturnType<typeof setTimeout>|undefined;
+      let approved:boolean;
+      try {approved=await Promise.race([
+        Promise.resolve().then(()=>inbox.accept(peer,b.manifest)),
+        new Promise<never>((_resolve,reject)=>{approvalTimer=setTimeout(()=>reject(new MeshError("TIMEOUT")),15000);})
+      ]);} finally {if(approvalTimer)clearTimeout(approvalTimer);}
+      if(approved!==true)throw new MeshError("FORBIDDEN");
+      this.fileActive.add(key);
+      s.setTimeout(45000,()=>s.destroy());
+      try {
+        const manifest=b.manifest as FileManifest;
+        let release!:()=>void;
+        const previous=this.filePrepTail;
+        this.filePrepTail=new Promise<void>(resolve=>{release=resolve;});
+        await previous;
+        let prepared:Awaited<ReturnType<typeof prepareFile>>;
+        try {prepared=await prepareFile(inbox.root,peer,b.transfer_id,b.inbox,manifest,digest);}
+        finally {release();}
+        const {stage,missing}=prepared;
+        await write(s,frame("FILE_ACCEPT",{transfer_id:b.transfer_id,missing,credit_bytes:262144},{reply_to:offer.id}));
+        for(;;){
+          current=await r.read();
+          if(current.type==="FILE_CHUNK"){
+            if(!this.allowed(peer,"file.offer")||!this.allowed(peer,"file.receive:"+b.inbox))throw new MeshError("FORBIDDEN");
+            const part=current.body;
+            if(Object.keys(part).sort().join(",")!=="data,index,path,sha256,transfer_id" || part.transfer_id!==b.transfer_id || current.reply_to ||
+              typeof part.data!=="string" || typeof part.path!=="string" || typeof part.sha256!=="string")throw new MeshError("INVALID_FRAME");
+            const data=Buffer.from(part.data,"base64");
+            if(data.toString("base64")!==part.data)throw new MeshError("INVALID_FRAME");
+            const status=await storeChunk(stage,manifest,part.path,part.index,data,part.sha256);
+            await write(s,frame("ACK",{status,credit_bytes:r.lastSize},{reply_to:current.id}));
+          } else if(current.type==="FILE_COMMIT"){
+            if(Object.keys(current.body).sort().join(",")!=="manifest_sha256,transfer_id" || current.body.transfer_id!==b.transfer_id || current.body.manifest_sha256!==digest ||
+              !this.allowed(peer,"file.offer")||!this.allowed(peer,"file.receive:"+b.inbox))throw new MeshError("FORBIDDEN");
+            await commitFile(inbox.root,stage,manifest,b.transfer_id);
+            await write(s,frame("FILE_RESULT",{transfer_id:b.transfer_id,status:"completed",manifest_sha256:digest},{reply_to:current.id}));
+            return;
+          } else throw new MeshError("UNSUPPORTED_OPERATION");
+        }
+      } finally {this.fileActive.delete(key);}
+    } catch(error){
+      if(s.destroyed)return;
+      const code=error instanceof MeshError?error.code:"INTERNAL";
+      await write(s,frame("ERROR",{code,message:"Transfer failed",retryable:error instanceof MeshError?error.retryable:false},{reply_to:current.id}));
+    }
+  }
   private async accept(s:tls.TLSSocket){
-    const peer=this.peer(s),r=new Reader(s); await this.hello(r,s,peer);
+    const peer=this.peer(s),r=new Reader(s);const extensions=await this.hello(r,s,peer);
     const f=await r.read(),action=f.type==="MESSAGE"?"message.receive":f.type==="REQUEST"?"message.request":f.type==="CAP_LIST"?"capability.list":f.type==="RPC_REQUEST"?"rpc.invoke:"+String(f.body.method??""):"";
+    if(f.type==="FILE_OFFER"){
+      if(!("files" in extensions))throw new MeshError("UNSUPPORTED_OPERATION");
+      await this.serveFile(peer,r,s,f);return;
+    }
     if(f.type==="PING"){await this.serveSession(peer,r,s,f);return;}
     if(f.type==="SUBSCRIBE"){
       const topic=f.body.topic;
@@ -601,6 +680,61 @@ export class Mesh {
       return stream;
     } catch(error){socket.destroy();this.sockets.delete(socket);throw error;}
     finally {clearTimeout(timer);}
+  }
+  async sendFile(peer:string,root:string,inbox:string,endpoint?:{host:string;port:number},id:string=randomUUID(),timeoutMs=30000){
+    if(process.platform!=="linux")throw new MeshError("UNSUPPORTED_OPERATION");
+    if(typeof inbox!=="string"||!inboxName.test(inbox)||!transferId.test(id))throw new MeshError("INVALID_ARGUMENT");
+    const manifest=await buildManifest(root),digest=manifestDigest(manifest);
+    if(!this.allowedPeer(peer))throw new MeshError("UNAUTHENTICATED");
+    const target=endpoint??this.endpoints.get(peer);if(!target)throw new MeshError("UNAVAILABLE");
+    const socket=tls.connect({...this.options(),...target,servername:undefined,checkServerIdentity:()=>undefined});
+    this.sockets.add(socket);socket.on("error",()=>{});
+    const timer=setTimeout(()=>socket.destroy(Error("timeout")),timeoutMs);
+    try {
+      await new Promise<void>((resolve,reject)=>{socket.once("secureConnect",resolve);socket.once("error",reject);});
+      this.peer(socket,peer);const reader=new Reader(socket);
+      const extensions=await this.hello(reader,socket,peer);
+      if(!("files" in extensions))throw new MeshError("UNSUPPORTED_OPERATION");
+      clearTimeout(timer);socket.setTimeout(45000,()=>socket.destroy());
+      const offer=frame("FILE_OFFER",{transfer_id:id,inbox,manifest,manifest_sha256:digest});
+      await write(socket,offer);
+      const reply=await reader.read();
+      if(reply.reply_to!==offer.id)throw new MeshError("INVALID_FRAME");
+      if(reply.type==="ERROR")throw remoteError(reply);
+      const info=reply.body;
+      if(reply.type!=="FILE_ACCEPT" || Object.keys(info).sort().join(",")!=="credit_bytes,missing,transfer_id" || info.transfer_id!==id ||
+        !Array.isArray(info.missing)||!Number.isSafeInteger(info.credit_bytes)||info.credit_bytes<1||info.credit_bytes>262144)throw new MeshError("INVALID_FRAME");
+      const entries=new Map(manifest.entries.filter((e):e is import("./files.js").FileEntry=>e.kind==="file").map(e=>[e.path,e]));
+      let credit=info.credit_bytes;const seen=new Set<string>();
+      for(const item of info.missing){
+        if(!item||typeof item!=="object"||Object.keys(item).sort().join(",")!=="path,ranges"||!entries.has(item.path)||seen.has(item.path)||!Array.isArray(item.ranges))throw new MeshError("INVALID_FRAME");
+        seen.add(item.path);const entry=entries.get(item.path)!;let previous=0;
+        for(const pair of item.ranges){
+          if(!Array.isArray(pair)||pair.length!==2||!pair.every(Number.isSafeInteger)||pair[0]<previous||pair[0]>=pair[1]||pair[1]>entry.chunks.length)throw new MeshError("INVALID_FRAME");
+          previous=pair[1];
+          for(let index=pair[0];index<pair[1];index++){
+            const data=await sourceChunk(root,item.path,index,Math.min(65536,entry.size-index*65536));
+            const chunkDigest=digestBytes(data);
+            if(chunkDigest!==entry.chunks[index])throw new MeshError("INTEGRITY_FAILED");
+            const chunk=frame("FILE_CHUNK",{transfer_id:id,path:item.path,index,data:data.toString("base64"),sha256:chunkDigest});
+            const size=encode(chunk).length-4;if(size>credit)throw new MeshError("RESOURCE_EXHAUSTED");credit-=size;
+            await write(socket,chunk);
+            const ack=await reader.read();
+            if(ack.reply_to!==chunk.id)throw new MeshError("INVALID_FRAME");
+            if(ack.type==="ERROR")throw remoteError(ack);
+            if(ack.type!=="ACK"||Object.keys(ack.body).sort().join(",")!=="credit_bytes,status"||
+              !["accepted","duplicate"].includes(ack.body.status)||ack.body.credit_bytes!==size)throw new MeshError("INVALID_FRAME");
+            credit+=size;
+          }
+        }
+      }
+      const commit=frame("FILE_COMMIT",{transfer_id:id,manifest_sha256:digest});await write(socket,commit);
+      const result=await reader.read();
+      if(result.reply_to!==commit.id)throw new MeshError("INVALID_FRAME");
+      if(result.type==="ERROR")throw remoteError(result);
+      if(result.type!=="FILE_RESULT"||JSON.stringify(result.body)!==JSON.stringify({transfer_id:id,status:"completed",manifest_sha256:digest}))throw new MeshError("INVALID_FRAME");
+      return result.body as {transfer_id:string;status:"completed";manifest_sha256:string};
+    } finally {clearTimeout(timer);socket.destroy();this.sockets.delete(socket);}
   }
   onRequest(handler:(peer:string,value:Json|Uint8Array,context:RequestContext)=>Promise<Json|Uint8Array>){this.handler=handler;}
   private async exchange(peer:string,endpoint:{host:string;port:number}|undefined,f:Frame,timeoutMs:number){

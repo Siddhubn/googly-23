@@ -1,6 +1,7 @@
 """Minimal bounded DNS-SD codec for the opt-in googly-23 IPv4 LAN profile."""
 from __future__ import annotations
 import socket
+import ipaddress
 import struct
 import time
 
@@ -115,7 +116,7 @@ def parse(packet: bytes) -> list[tuple[str,str,int]]:
 class Discovery:
     def __init__(self, peer_id: str, host: str, port: int):
         self.peer_id=peer_id; self.host=host; self.port=port
-        self.sock=None; self.task=None; self.peers={}; self.stop=False
+        self.sock=None; self.task=None; self.peers={}; self.stop=False; self.query_times={}
     async def start(self):
         import asyncio
         sock=socket.socket(socket.AF_INET,socket.SOCK_DGRAM,socket.IPPROTO_UDP)
@@ -136,14 +137,20 @@ class Discovery:
         while not self.stop:
             try:
                 packet,addr=await asyncio.wait_for(loop.sock_recvfrom(self.sock,MAX_PACKET+1),1)
+                if packet == query():
+                    now=time.monotonic()
+                    if ipaddress.ip_address(addr[0]).is_private and now-self.query_times.get(addr[0],-1e9)>=1:
+                        self.query_times[addr[0]]=now
+                        if len(self.query_times)>256:
+                            self.query_times={k:v for k,v in self.query_times.items() if now-v<30}
+                        self.sock.sendto(announcement(self.peer_id,self.host,self.port),(GROUP,PORT))
+                    continue
                 now=time.monotonic()
                 for peer,host,port in parse(packet):
                     if host != addr[0]:
                         continue
                     if peer!=self.peer_id and (peer in self.peers or len(self.peers)<256):
                         self.peers[peer]=(host,port,now+TTL)
-                if struct.unpack("!H",packet[2:4])[0]&0x8000==0:
-                    self.sock.sendto(announcement(self.peer_id,self.host,self.port),(GROUP,PORT))
                 if len(self.peers)>256:
                     self.peers={k:v for k,v in self.peers.items() if v[2]>now}
             except asyncio.TimeoutError:

@@ -64,18 +64,20 @@ checks with preprovisioned Python system dependencies and a populated npm
 cache. A clean dependency-closed offline bundle, fresh sdist installation and
 all platform artifact gates remain unverified.
 
-## File manifest primitives
+## File transfer slice
 
-Both SDKs expose deterministic, bounded v1 file-manifest creation and
-validation. They reject unsafe relative paths, links and special files, record
-per-chunk and whole-file SHA-256 values, and share an RFC 8785-compatible
-canonicalization fixture. This is a preparation slice only. No remote offer,
-explicit acceptance, transfer, resume journal, quota reservation, secure
-staging, atomic destination commit, cancellation or progress API is present.
-The bounded manifest has a 512 KiB canonical JSON limit and 4096 entries.
-Filesystem race resistance against a concurrent local attacker and Windows or
-macOS filesystem behavior are not yet proven. Do not use this module as a file
-receiver or claim files:1 transfer conformance.
+Both SDKs expose deterministic, bounded v1 file manifests and Linux-only
+receiver-approved directory transfer. FILE_OFFER/ACCEPT/CHUNK/COMMIT/RESULT,
+verified staging and same-owner restart resume passed four local language
+pairings. The bounded single-frame manifest has a 512 KiB JSON limit and 4096
+entries; multi-GiB pagination is absent. Quota reservation is per inbox, not
+yet aggregate across the profile. Stale staging has no 24-hour sweeper, and
+the sender has no progress handle or wire CANCEL. A process running as the same
+OS user must not modify the private staging or inbox directory concurrently;
+race resistance against that adversary is unproven. Windows and macOS path
+safety is unverified, so the Node receiver rejects file configuration there.
+Disk-full, collision races, high concurrency and transfer throughput remain
+untested. Do not call this complete files:1 conformance yet.
 
 ## Optional local AI transport
 
@@ -94,7 +96,12 @@ both SDKs. Shared packet vectors and expiry/trust-filter unit tests pass.
 Node `Mesh` now starts and stops DNS-SD in LAN mode and exposes discovery to
 its SDK and CLI; a unit test verifies trusted filtering and endpoint caching.
 Discovery starts only when LAN mode and a private IPv4 bind are explicitly
-configured. No usable private interface was available for end-to-end LAN tests.
+configured. The earlier baseline had no non-loopback private-interface test.
+On 2026-12-24 a non-loopback Linux container bridge at 10.0.1.1 became
+available for a same-host test. Both SDKs exchanged messages and DNS-SD hints
+over it. The physical Wi-Fi address was 22.0.0.109/22 and is intentionally
+rejected by the private-interface guard. No second device on a physical LAN
+or macOS/Windows system was available, so those gates remain open.
 One loopback multicast observation confirmed Python received a Node
 announcement. The reverse direction is intentionally filtered because loopback
 is not a LAN interface. Windows/macOS multicast behavior, interface changes,

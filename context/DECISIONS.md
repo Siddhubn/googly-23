@@ -161,3 +161,27 @@ reserved RPC method grant and `ai.infer:<provider>`; model listing filters by
 the latter. Requests bound message count, text bytes and generation options.
 No remote metadata selects an endpoint and no model is downloaded. External
 provider implementations, embedding and routing require separate evidence.
+
+## ADR-024: Private chunk staging and resumable directory commit
+
+The receiver chooses a private mode-0700 inbox and supplies an explicit local
+acceptance callback. Bilateral TLS and `file.offer` plus scoped `file.receive`
+grants precede staging. A UUID-named private staging directory holds a small
+owner/digest/inbox journal and flat verified chunks, so untrusted relative
+paths never address staging files. Reoffers with the same owner, UUID and
+digest rescan chunk hashes and return missing ranges. Commit assembles a
+private tree, verifies whole-file hashes and renames to the UUID destination.
+The sender accounts for full encoded frame credit and waits for each ACK.
+This slice retains single-frame manifests and a per-inbox quota. Full cleanup,
+race and platform gates remain open. HELLO now advertises `files:1`; both SDKs
+accept unknown valid extensions and acknowledge only their common version.
+
+## ADR-025: Answer only bounded local DNS-SD queries
+
+The discovery parsers intentionally reject DNS query packets. Earlier
+listeners attempted to parse before checking the query bit, so a newly started
+peer was visible only if its one-time announcement was observed. Both SDKs
+now recognize only the exact service query bytes, answer at most once per
+private source address per second, and continue rejecting other malformed
+packets. The response remains an untrusted endpoint hint; mutual TLS pinning
+is required before application data.

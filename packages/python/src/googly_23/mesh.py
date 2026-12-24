@@ -322,6 +322,9 @@ class Mesh:
         self.subscriptions = {}
         self.sessions = {}
         self.inbound_sessions = {}
+        self.file_inboxes = {}
+        self.file_active = set()
+        self.file_lock = asyncio.Lock()
     @property
     def id(self):
         return self.identity.id
@@ -447,16 +450,19 @@ class Mesh:
         w.write(encode(f))
         await w.drain()
     async def _hello(self, r, w, peer):
-        h = frame("HELLO", dict(peer_id=self.id,min_version=1,max_version=1,extensions={},max_frame=MAX))
+        supported = {"files":1}
+        h = frame("HELLO", dict(peer_id=self.id,min_version=1,max_version=1,extensions=supported,max_frame=MAX))
         await self._write(w,h)
         other = await read_frame(r)
         b = other["body"]
-        if other["type"] != "HELLO" or b.get("peer_id") != peer or b.get("min_version") != 1 or b.get("max_version") != 1 or b.get("extensions") != {} or type(b.get("max_frame")) is not int or not 65536 <= b["max_frame"] <= MAX:
+        if other["type"] != "HELLO" or b.get("peer_id") != peer or b.get("min_version") != 1 or b.get("max_version") != 1 or not isinstance(b.get("extensions"),dict) or len(b["extensions"]) > 32 or any(not isinstance(k,str) or not 1 <= len(k) <= 128 or type(v) is not int or not 1 <= v <= 255 for k,v in b["extensions"].items()) or type(b.get("max_frame")) is not int or not 65536 <= b["max_frame"] <= MAX:
             raise MeshError("UNSUPPORTED_VERSION")
-        await self._write(w,frame("HELLO_ACK",dict(version=1,extensions={},max_frame=b["max_frame"]),reply_to=other["id"]))
+        common = {k:v for k,v in supported.items() if b["extensions"].get(k) == v}
+        await self._write(w,frame("HELLO_ACK",dict(version=1,extensions=common,max_frame=b["max_frame"]),reply_to=other["id"]))
         ack = await read_frame(r)
-        if ack["type"] != "HELLO_ACK" or ack.get("reply_to") != h["id"] or ack["body"] != dict(version=1,extensions={},max_frame=MAX):
+        if ack["type"] != "HELLO_ACK" or ack.get("reply_to") != h["id"] or ack["body"] != dict(version=1,extensions=common,max_frame=MAX):
             raise MeshError("INVALID_FRAME")
+        return common
     def _allowed(self, peer, action):
         entry = self.identity.trust.get(peer)
         return bool(entry and not entry["blocked"] and action in entry["grants"])
@@ -595,9 +601,19 @@ class Mesh:
             async with asyncio.timeout(15) as admission:
                 peer = self._peer(w)
                 async with asyncio.timeout(5):
-                    await self._hello(r,w,peer)
+                    extensions = await self._hello(r,w,peer)
                 f = await read_frame(r)
                 kind = f["type"]
+                if kind == "FILE_OFFER":
+                    if extensions.get("files") != 1:
+                        raise MeshError("UNSUPPORTED_OPERATION")
+                    from .file_transfer import serve_file
+                    admission.reschedule(None)
+                    try:
+                        await serve_file(self,peer,r,w,f)
+                    except MeshError as exc:
+                        await self._write(w,frame("ERROR",{"code":exc.code,"message":"Transfer failed","retryable":exc.retryable},reply_to=exc.request_id or f["id"]))
+                    return
                 if kind == "PING":
                     admission.reschedule(None)
                     await self._serve_session(peer,r,w,f)
@@ -744,6 +760,12 @@ class Mesh:
         self.advertise({"name":method,"version":version,"description":description,
                         "streaming":False,"available":True})
         self.rpc_handlers[method]=handler
+    def configure_inbox(self, name, root, accept):
+        from .file_transfer import configure_inbox
+        configure_inbox(self,name,root,accept)
+    async def send_file(self, peer, root, inbox, *, endpoint=None, transfer_id=None, timeout=120):
+        from .file_transfer import send_file
+        return await send_file(self,peer,root,inbox,endpoint=endpoint,transfer_id=transfer_id,timeout=timeout)
     def register_rpc_stream(self, method, handler, *, version="1", description=""):
         if method in self.capabilities_registry:
             raise ValueError("method")
