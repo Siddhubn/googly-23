@@ -133,6 +133,92 @@ def unpack(body):
         raise ValueError("payload")
     return body["data"]
 
+class MessageSession:
+    """One authenticated, serialized message connection to a trusted peer."""
+    def __init__(self, mesh, peer, reader, writer):
+        self.mesh, self.peer, self.reader, self.writer = mesh, peer, reader, writer
+        self.lock = asyncio.Lock()
+        self.closed = False
+        self.heartbeat = asyncio.create_task(self._heartbeat())
+
+    async def _roundtrip(self, request, expected, timeout):
+        async with self.lock:
+            if self.closed or self.writer.is_closing() or self.peer not in self.mesh.identity.trust or self.mesh.identity.trust[self.peer]["blocked"]:
+                raise MeshError("UNAVAILABLE")
+            try:
+                async with asyncio.timeout(timeout):
+                    await self.mesh._write(self.writer, request)
+                    reply = await read_frame(self.reader)
+                if reply.get("reply_to") != request["id"]:
+                    raise MeshError("INVALID_FRAME")
+                if reply["type"] == "ERROR":
+                    raise remote_error(reply)
+                if reply["type"] != expected:
+                    raise MeshError("INVALID_FRAME")
+                return reply
+            except MeshError as exc:
+                if exc.code in ("FORBIDDEN", "BUSY"):
+                    raise
+                await self._abort()
+                raise
+            except TimeoutError as exc:
+                await self._abort()
+                raise MeshError("TIMEOUT") from exc
+            except (OSError, asyncio.IncompleteReadError) as exc:
+                await self._abort()
+                raise MeshError("UNAVAILABLE") from exc
+
+    async def ping(self, timeout=10):
+        nonce = str(uuid.uuid4())
+        reply = await self._roundtrip(frame("PING",{"nonce":nonce}),"PONG",timeout)
+        if reply["body"] != {"nonce":nonce}:
+            await self._abort()
+            raise MeshError("INVALID_FRAME")
+
+    async def send(self, value, *, ack=True, timeout=10):
+        if type(ack) is not bool or not ack:
+            raise MeshError("INVALID_ARGUMENT")
+        reply = await self._roundtrip(frame("MESSAGE",dict(**payload(value),ack=True)),"ACK",timeout)
+        if reply["body"].get("status") not in ("accepted","duplicate"):
+            await self._abort()
+            raise MeshError("INVALID_FRAME")
+        return reply["body"]
+
+    async def _heartbeat(self):
+        try:
+            while not self.closed:
+                await asyncio.sleep(15)
+                if not self.closed:
+                    await self.ping()
+        except (Exception, asyncio.CancelledError):
+            await self._abort()
+
+    async def _abort(self):
+        if self.closed:
+            return
+        self.closed = True
+        if self.mesh.sessions.get(self.peer) is self:
+            del self.mesh.sessions[self.peer]
+        self.writer.close()
+        self.mesh.active.discard(self.writer)
+        if asyncio.current_task() is not self.heartbeat:
+            self.heartbeat.cancel()
+
+    async def close(self):
+        if self.closed:
+            return
+        try:
+            async with asyncio.timeout(2):
+                async with self.lock:
+                    await self.mesh._write(self.writer,frame("CLOSE",{"reason":"local close"}))
+        except (Exception, asyncio.CancelledError):
+            pass
+        await self._abort()
+        try:
+            await self.writer.wait_closed()
+        except Exception:
+            pass
+
 class Mesh:
     def __init__(self, directory, *, host="127.0.0.1", port=0, lan=False):
         if not lan and host not in ("127.0.0.1", "::1"):
@@ -161,6 +247,8 @@ class Mesh:
         self.endpoints = {}
         self.discovery = None
         self.subscriptions = {}
+        self.sessions = {}
+        self.inbound_sessions = {}
     @property
     def id(self):
         return self.identity.id
@@ -235,6 +323,7 @@ class Mesh:
         return self
     async def close(self):
         self._closed.set()
+        await asyncio.gather(*(session.close() for session in list(self.sessions.values())), return_exceptions=True)
         if self.discovery:
             await self.discovery.close()
             self.discovery = None
@@ -298,6 +387,91 @@ class Mesh:
     def _allowed(self, peer, action):
         entry = self.identity.trust.get(peer)
         return bool(entry and not entry["blocked"] and action in entry["grants"])
+    async def connect(self, peer, *, endpoint=None, timeout=10):
+        """Open one long-lived message session; no application data before TLS and HELLO."""
+        existing = self.sessions.get(peer)
+        if existing and not existing.closed:
+            return existing
+        if peer not in self.identity.trust or self.identity.trust[peer]["blocked"]:
+            raise MeshError("UNAUTHENTICATED")
+        async with asyncio.timeout(timeout):
+            host, port = endpoint or self.endpoints[peer]
+            reader, writer = await asyncio.open_connection(host,port,ssl=self._context(False),server_hostname="googly-23",ssl_handshake_timeout=5)
+            self.active.add(writer)
+            try:
+                self._peer(writer,peer)
+                await self._hello(reader,writer,peer)
+                ping = frame("PING",{"nonce":str(uuid.uuid4())})
+                await self._write(writer,ping)
+                reply = await read_frame(reader)
+                if reply.get("reply_to") != ping["id"] or reply["type"] != "PONG" or reply["body"] != ping["body"]:
+                    raise MeshError("INVALID_FRAME")
+                session = MessageSession(self,peer,reader,writer)
+                self.sessions[peer] = session
+                return session
+            except BaseException:
+                self.active.discard(writer)
+                writer.close()
+                raise
+    async def _receive_message(self, peer, f, writer):
+        if not self._allowed(peer,"message.receive"):
+            await self._write(writer,frame("ERROR",{"code":"FORBIDDEN","message":"Operation denied","retryable":False},reply_to=f["id"]))
+            return True
+        body = f["body"]
+        if set(body) != {"kind","data","ack"} or type(body["ack"]) is not bool or "reply_to" in f or "stream" in f or "seq" in f:
+            raise MeshError("INVALID_FRAME")
+        value = unpack(body)
+        key = (peer,f["id"])
+        now = asyncio.get_running_loop().time()
+        while self.seen and now - next(iter(self.seen.values())) > 300:
+            self.seen.popitem(last=False)
+        duplicate = key in self.seen
+        if not duplicate:
+            if self.inbox.full():
+                await self._write(writer,frame("ERROR",{"code":"BUSY","message":"Inbox full","retryable":True},reply_to=f["id"]))
+                return True
+            self.inbox.put_nowait((peer,value))
+            self.seen[key] = now
+            while sum(k[0] == peer for k in self.seen) > 4096:
+                oldest = next(k for k in self.seen if k[0] == peer)
+                del self.seen[oldest]
+            while len(self.seen) > 32768:
+                self.seen.popitem(last=False)
+        if body["ack"]:
+            await self._write(writer,frame("ACK",{"status":"duplicate" if duplicate else "accepted"},reply_to=f["id"]))
+        return True
+
+    async def _serve_session(self, peer, reader, writer, first):
+        if peer in self.inbound_sessions:
+            await self._write(writer,frame("ERROR",{"code":"BUSY","message":"Session exists","retryable":True},reply_to=first["id"]))
+            return
+        self.inbound_sessions[peer] = writer
+        current = first
+        try:
+            while True:
+                if peer not in self.identity.trust or self.identity.trust[peer]["blocked"]:
+                    return
+                kind, body = current["type"], current["body"]
+                if kind == "PING":
+                    nonce = body.get("nonce")
+                    if set(body) != {"nonce"} or not isinstance(nonce,str) or not 1 <= len(nonce) <= 128:
+                        raise MeshError("INVALID_FRAME")
+                    await self._write(writer,frame("PONG",{"nonce":nonce},reply_to=current["id"]))
+                elif kind == "MESSAGE":
+                    if not await self._receive_message(peer,current,writer):
+                        return
+                elif kind == "CLOSE":
+                    if set(body) != {"reason"} or not isinstance(body["reason"],str) or len(body["reason"]) > 128:
+                        raise MeshError("INVALID_FRAME")
+                    return
+                else:
+                    await self._write(writer,frame("ERROR",{"code":"UNSUPPORTED_OPERATION","message":"Session operation unsupported","retryable":False},reply_to=current["id"]))
+                    return
+                async with asyncio.timeout(45):
+                    current = await read_frame(reader)
+        finally:
+            if self.inbound_sessions.get(peer) is writer:
+                del self.inbound_sessions[peer]
     async def _accept(self, r, w):
         if len(self.active) >= 32:
             w.close()
@@ -310,6 +484,10 @@ class Mesh:
                     await self._hello(r,w,peer)
                 f = await read_frame(r)
                 kind = f["type"]
+                if kind == "PING":
+                    admission.reschedule(None)
+                    await self._serve_session(peer,r,w,f)
+                    return
                 action = {"MESSAGE":"message.receive","REQUEST":"message.request","CAP_LIST":"capability.list"}.get(kind)
                 if kind == "SUBSCRIBE":
                     topic = f["body"].get("topic")
@@ -379,28 +557,10 @@ class Mesh:
                 required = {"kind","data","ack"} if kind == "MESSAGE" else {"kind","data","timeout_ms"}
                 if set(b) != required or "reply_to" in f or "stream" in f or "seq" in f:
                     raise ValueError("body")
-                value = unpack(b)
                 if kind == "MESSAGE":
-                    if type(b.get("ack")) is not bool:
-                        raise ValueError("ack")
-                    key = (peer,f["id"])
-                    now = asyncio.get_running_loop().time()
-                    while self.seen and now - next(iter(self.seen.values())) > 300:
-                        self.seen.popitem(last=False)
-                    duplicate = key in self.seen
-                    if not duplicate:
-                        if self.inbox.full():
-                            raise MeshError("BUSY")
-                        self.inbox.put_nowait((peer,value))
-                        self.seen[key] = asyncio.get_running_loop().time()
-                        while sum(k[0] == peer for k in self.seen)>4096:
-                            oldest = next(k for k in self.seen if k[0] == peer)
-                            del self.seen[oldest]
-                        while len(self.seen)>32768:
-                            self.seen.popitem(last=False)
-                    if b["ack"]:
-                        await self._write(w,frame("ACK",dict(status="duplicate" if duplicate else "accepted"),reply_to=f["id"]))
+                    await self._receive_message(peer,f,w)
                 else:
+                    value = unpack(b)
                     ms = b.get("timeout_ms")
                     if type(ms) is not int or not 1 <= ms <= 120000:
                         raise ValueError("request")
@@ -493,6 +653,9 @@ class Mesh:
             raise MeshError("INVALID_FRAME")
         return reply["body"]["value"]
     async def send(self, peer, value, *, endpoint=None, ack=True, timeout=10):
+        session = self.sessions.get(peer)
+        if session and not session.closed and ack:
+            return await session.send(value,ack=ack,timeout=timeout)
         reply = await self._exchange(peer,endpoint,frame("MESSAGE",dict(**payload(value),ack=ack)),timeout)
         if reply is None:
             return None

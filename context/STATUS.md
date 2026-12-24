@@ -1,6 +1,6 @@
 # Persistent development status
 
-Updated 2026-12-23 UTC. Source changes are committed to main. Python and Node development alphas are publicly distributed.
+Updated 2026-12-24 UTC. Source includes a persistent message session slice. Python and Node development alphas are publicly distributed and predate current source.
 
 ## Current phase
 P0 foundation and P1 messaging slice in progress.
@@ -30,6 +30,9 @@ merged through [PR #3](https://github.com/Siddhubn/googly-23/pull/3) at
   and [iterator evidence](VERIFICATION_MESSAGE_ITERATORS_2026-12-23.md).
   Request handlers now enforce receiver deadlines and share an eight-handler
   admission cap with RPC. See [request evidence](VERIFICATION_REQUEST_DEADLINES_2026-12-23.md).
+  An explicit authenticated message session now carries repeated acknowledged
+  messages and PING/PONG over one TLS connection in both SDKs. See
+  [session evidence](VERIFICATION_SESSIONS_2026-12-24.md).
 - MD-04 partial: exact-topic subscriptions and best-effort event delivery over
   mutual TLS in both SDKs. Four language pairings, denial and grant removal
   passed locally. Closing an idle subscription now sends UNSUBSCRIBE and waits
@@ -62,7 +65,7 @@ See [plain-language video evidence](VERIFICATION_PLAIN_LANGUAGE_VIDEO_2026-12-23
 
 ## Next actions
 1. Test DNS-SD on a real private IPv4 LAN and across OS interfaces.
-2. Implement persistent sessions, bounded handshake admission and reconnect lifecycle.
+2. Extend persistent sessions to all operations, bounded handshake admission and reconnect lifecycle.
 3. Complete the event session lifecycle and file transfer after the session layer, with cross-language security tests.
 
 ## Public distribution
