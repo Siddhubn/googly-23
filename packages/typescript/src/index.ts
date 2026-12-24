@@ -115,6 +115,69 @@ export class EventSubscription implements AsyncIterableIterator<{peer:string;top
     await this.close();return {done:true,value:undefined};
   }
 }
+export class MessageSession {
+  private tail:Promise<void>=Promise.resolve();
+  private closed=false;
+  private heartbeat:ReturnType<typeof setInterval>;
+  constructor(private mesh:Mesh,public peer:string,private socket:tls.TLSSocket,private reader:Reader){
+    this.heartbeat=setInterval(()=>{void this.ping().catch(()=>this.abort());},15000);
+    this.heartbeat.unref();
+    socket.once("close",()=>this.abort());
+  }
+  get isClosed(){return this.closed;}
+  private async roundtrip(request:Frame,expected:string,timeoutMs:number):Promise<Frame>{
+    let release!:()=>void;
+    const previous=this.tail;
+    this.tail=new Promise<void>(resolve=>{release=resolve;});
+    await previous;
+    let timer:ReturnType<typeof setTimeout>|undefined;
+    try {
+      if(this.closed || this.socket.destroyed || !this.mesh.allowedPeer(this.peer))throw new MeshError("UNAVAILABLE");
+      const response=await Promise.race([
+        (async()=>{await write(this.socket,request);return this.reader.read();})(),
+        new Promise<never>((_resolve,reject)=>{timer=setTimeout(()=>reject(new MeshError("TIMEOUT")),timeoutMs);})
+      ]);
+      if(response.reply_to!==request.id)throw new MeshError("INVALID_FRAME");
+      if(response.type==="ERROR")throw remoteError(response);
+      if(response.type!==expected)throw new MeshError("INVALID_FRAME");
+      return response;
+    } catch(error){
+      if(!(error instanceof MeshError && ["FORBIDDEN","BUSY"].includes(error.code)))this.abort();
+      throw error;
+    } finally {if(timer)clearTimeout(timer);release();}
+  }
+  async ping(timeoutMs=10000){
+    const nonce=randomUUID();
+    const response=await this.roundtrip(frame("PING",{nonce}),"PONG",timeoutMs);
+    if(response.body.nonce!==nonce || Object.keys(response.body).join(",")!=="nonce"){
+      this.abort();throw new MeshError("INVALID_FRAME");
+    }
+  }
+  async send(value:Json|Uint8Array,opts:{ack?:boolean;timeoutMs?:number}={}){
+    if(opts.ack===false)throw new MeshError("INVALID_ARGUMENT");
+    const response=await this.roundtrip(frame("MESSAGE",{...payload(value),ack:true}),"ACK",opts.timeoutMs??10000);
+    if(!["accepted","duplicate"].includes(response.body.status)){
+      this.abort();throw new MeshError("INVALID_FRAME");
+    }
+    return response.body as {status:"accepted"|"duplicate"};
+  }
+  abort(){
+    if(this.closed)return;
+    this.closed=true;clearInterval(this.heartbeat);
+    this.mesh.forgetSession(this.peer,this);
+    this.socket.destroy();
+  }
+  async close(){
+    if(this.closed)return;
+    try {
+      let timer:ReturnType<typeof setTimeout>|undefined;
+      try {await Promise.race([
+        (async()=>{await this.tail;await write(this.socket,frame("CLOSE",{reason:"local close"}));})(),
+        new Promise<never>((_resolve,reject)=>{timer=setTimeout(()=>reject(Error("timeout")),2000);})
+      ]);} finally {if(timer)clearTimeout(timer);}
+    } catch {} finally {this.abort();}
+  }
+}
 export class Mesh {
   private server?:tls.Server;
   private discovery?:Discovery;
@@ -130,6 +193,8 @@ export class Mesh {
   private activeHandlers=0;
   private capabilityMap=new Map<string,Capability>();
   private subscriptions=new Map<string,Map<tls.TLSSocket,string>>();
+  private sessions=new Map<string,MessageSession>();
+  private inboundSessions=new Map<string,tls.TLSSocket>();
   private constructor(private identity:Identity,public host:string,public port:number,lan:boolean){this.lan=lan;}
   static async create(opts:{directory:string;host?:string;port?:number;lan?:boolean}):Promise<Mesh>{
     const host=opts.host??"127.0.0.1";
@@ -199,12 +264,15 @@ export class Mesh {
     for(const wake of this.messageWaiters)wake();
     this.messageWaiters.clear();
     this.discovery?.close();this.discovery=undefined;
+    await Promise.all([...this.sessions.values()].map(session=>session.close()));
     for(const s of this.sockets) s.destroy();
     const server=this.server; this.server=undefined;
     if(server) await new Promise<void>(resolve=>server.close(()=>resolve()));
     this.subscriptions.clear();
   }
   allowed(peer:string,action:string){const trust=this.identity.trust[peer];return !!trust && !trust.blocked && trust.grants.includes(action);}
+  allowedPeer(peer:string){const trust=this.identity.trust[peer];return !!trust && !trust.blocked;}
+  forgetSession(peer:string,session:MessageSession){if(this.sessions.get(peer)===session)this.sessions.delete(peer);}
   private peer(s:tls.TLSSocket,expected?:string){
     if(!s.authorized || s.alpnProtocol!=="googly-23/1") throw new MeshError("UNAUTHENTICATED");
     const raw=s.getPeerCertificate().raw;
@@ -225,9 +293,79 @@ export class Mesh {
     if(ack.type!=="HELLO_ACK" || ack.reply_to!==h.id || ack.body.version!==1 || ack.body.max_frame!==MAX ||
       !ack.body.extensions || Object.keys(ack.body.extensions).length) throw Error("ack");
   }
+  async connect(peer:string,endpoint?:{host:string;port:number},timeoutMs=10000):Promise<MessageSession>{
+    const existing=this.sessions.get(peer);
+    if(existing && !existing.isClosed)return existing;
+    if(!this.allowedPeer(peer))throw new MeshError("UNAUTHENTICATED");
+    const target=endpoint??this.endpoints.get(peer);if(!target)throw new MeshError("UNAVAILABLE");
+    const socket=tls.connect({...this.options(),...target,servername:undefined,checkServerIdentity:()=>undefined});
+    this.sockets.add(socket);
+    socket.on("error",()=>{});
+    socket.once("close",()=>this.sockets.delete(socket));
+    const timer=setTimeout(()=>socket.destroy(Error("timeout")),timeoutMs);
+    try {
+      await new Promise<void>((resolve,reject)=>{socket.once("secureConnect",resolve);socket.once("error",reject);});
+      this.peer(socket,peer);const reader=new Reader(socket);await this.hello(reader,socket,peer);
+      const nonce=randomUUID(),request=frame("PING",{nonce});
+      await write(socket,request);
+      const response=await reader.read();
+      if(response.reply_to!==request.id || response.type!=="PONG" || response.body.nonce!==nonce)throw new MeshError("INVALID_FRAME");
+      const session=new MessageSession(this,peer,socket,reader);
+      this.sessions.set(peer,session);
+      return session;
+    } catch(error){socket.destroy();throw error;} finally {clearTimeout(timer);}
+  }
+  private async receiveMessage(peer:string,f:Frame,s:tls.TLSSocket):Promise<boolean>{
+    if(!this.allowed(peer,"message.receive")){
+      await write(s,frame("ERROR",{code:"FORBIDDEN",message:"Operation denied",retryable:false},{reply_to:f.id}));return true;
+    }
+    const b=f.body;
+    if(Object.keys(b).sort().join(",")!=="ack,data,kind" || typeof b.ack!=="boolean" || f.reply_to || f.stream || f.seq!==undefined)throw new MeshError("INVALID_FRAME");
+    const value=unpack(b),now=Date.now();
+    while(this.seen.size && now-this.seen.values().next().value!>300000)this.seen.delete(this.seen.keys().next().value!);
+    const key=peer+f.id,duplicate=this.seen.has(key);
+    if(!duplicate){
+      if(this.inbox.length>=128){await write(s,frame("ERROR",{code:"BUSY",message:"Inbox full",retryable:true},{reply_to:f.id}));return true;}
+      this.inbox.push({peer,value});this.seen.set(key,now);
+      for(const wake of this.messageWaiters)wake();this.messageWaiters.clear();
+      if([...this.seen.keys()].filter(k=>k.startsWith(peer)).length>4096){
+        const oldest=[...this.seen.keys()].find(k=>k.startsWith(peer));if(oldest)this.seen.delete(oldest);
+      }
+      if(this.seen.size>32768)this.seen.delete(this.seen.keys().next().value!);
+    }
+    if(b.ack)await write(s,frame("ACK",{status:duplicate?"duplicate":"accepted"},{reply_to:f.id}));
+    return true;
+  }
+  private async serveSession(peer:string,r:Reader,s:tls.TLSSocket,first:Frame){
+    if(this.inboundSessions.has(peer)){
+      await write(s,frame("ERROR",{code:"BUSY",message:"Session exists",retryable:true},{reply_to:first.id}));return;
+    }
+    this.inboundSessions.set(peer,s);
+    s.setTimeout(45000,()=>s.destroy());
+    let current=first;
+    try {
+      for(;;){
+        if(!this.allowedPeer(peer))return;
+        const b=current.body;
+        if(current.type==="PING"){
+          if(Object.keys(b).join(",")!=="nonce" || typeof b.nonce!=="string" || b.nonce.length<1 || b.nonce.length>128)throw new MeshError("INVALID_FRAME");
+          await write(s,frame("PONG",{nonce:b.nonce},{reply_to:current.id}));
+        } else if(current.type==="MESSAGE"){
+          if(!await this.receiveMessage(peer,current,s))return;
+        } else if(current.type==="CLOSE"){
+          if(Object.keys(b).join(",")!=="reason" || typeof b.reason!=="string" || b.reason.length>128)throw new MeshError("INVALID_FRAME");
+          return;
+        } else {
+          await write(s,frame("ERROR",{code:"UNSUPPORTED_OPERATION",message:"Session operation unsupported",retryable:false},{reply_to:current.id}));return;
+        }
+        current=await r.read();
+      }
+    } finally {if(this.inboundSessions.get(peer)===s)this.inboundSessions.delete(peer);}
+  }
   private async accept(s:tls.TLSSocket){
     const peer=this.peer(s),r=new Reader(s); await this.hello(r,s,peer);
     const f=await r.read(),action=f.type==="MESSAGE"?"message.receive":f.type==="REQUEST"?"message.request":f.type==="CAP_LIST"?"capability.list":f.type==="RPC_REQUEST"?"rpc.invoke:"+String(f.body.method??""):"";
+    if(f.type==="PING"){await this.serveSession(peer,r,s,f);return;}
     if(f.type==="SUBSCRIBE"){
       const topic=f.body.topic;
       if(Object.keys(f.body).join(",")!=="topic" || typeof topic!=="string" || topic.length>128 || !topicName.test(topic) || f.reply_to)throw Error("topic");
@@ -286,24 +424,10 @@ export class Mesh {
     }
     const required=f.type==="MESSAGE"?["kind","data","ack"]:["kind","data","timeout_ms"];
     if(Object.keys(f.body).length!==3 || required.some(k=>!Object.hasOwn(f.body,k)) || f.reply_to || f.stream || f.seq!==undefined) throw Error("body");
-    const value=unpack(f.body);
     if(f.type==="MESSAGE"){
-      if(typeof f.body.ack!=="boolean") throw Error("ack");
-      const now=Date.now();
-      while(this.seen.size && now-this.seen.values().next().value!>300000) this.seen.delete(this.seen.keys().next().value!);
-      const key=peer+f.id,duplicate=this.seen.has(key);
-      if(!duplicate){
-        if(this.inbox.length>=128) throw new MeshError("BUSY");
-        this.inbox.push({peer,value}); this.seen.set(key,Date.now());
-        for(const wake of this.messageWaiters)wake();
-        this.messageWaiters.clear();
-        if([...this.seen.keys()].filter(k=>k.startsWith(peer)).length>4096){
-          const oldest=[...this.seen.keys()].find(k=>k.startsWith(peer)); if(oldest) this.seen.delete(oldest);
-        }
-        if(this.seen.size>32768) this.seen.delete(this.seen.keys().next().value!);
-      }
-      if(f.body.ack) await write(s,frame("ACK",{status:duplicate?"duplicate":"accepted"},{reply_to:f.id}));
+      await this.receiveMessage(peer,f,s);
     } else {
+      const value=unpack(f.body);
       if(!this.handler || !Number.isInteger(f.body.timeout_ms) || f.body.timeout_ms<1 || f.body.timeout_ms>120000) throw Error("request");
       if(this.activeHandlers>=8){await write(s,frame("ERROR",{code:"BUSY",message:"Handler limit",retryable:true},{reply_to:f.id}));return;}
       this.activeHandlers++;
@@ -379,6 +503,8 @@ export class Mesh {
     } finally {clearTimeout(timer);this.sockets.delete(s);s.destroy();}
   }
   async send(peer:string,value:Json|Uint8Array,endpoint:{host:string;port:number}|undefined=undefined,opts:{ack?:boolean;timeoutMs?:number}={}){
+    const session=this.sessions.get(peer);
+    if(session && !session.isClosed && opts.ack!==false)return session.send(value,opts);
     const reply=await this.exchange(peer,endpoint,frame("MESSAGE",{...payload(value),ack:opts.ack??true}),opts.timeoutMs??10000);
     if(reply && reply.type!=="ACK") throw new MeshError("INVALID_FRAME");
     return reply?.body as {status:"accepted"|"duplicate"}|undefined;

@@ -129,3 +129,15 @@ Both SDKs attempt UNSUBSCRIBE/ACK on an idle, healthy subscription and bound
 the wait to two seconds. A concurrent event read or broken socket closes the
 connection directly; the publisher removes its subscription in the handler's
 finalization path. No retention or automatic resubscribe is introduced.
+
+## ADR-021: Incremental persistent message session
+
+An explicit `connect` opens the existing mutual TLS and HELLO protocol, then
+uses a correlated PING/PONG to establish a long-lived message channel. Repeated
+acknowledged MESSAGE frames are serialized over it. Heartbeat is every 15
+seconds; the receiver closes after 45 seconds without an inbound frame. One
+inbound message session per peer prevents duplicate passive channels. Permission
+checks and deduplication run on every message, so grant changes take effect
+without a reconnect. Other operations retain their existing one-shot channels
+until multiplexing, cancellation and backpressure are implemented. No wire
+schema changed.

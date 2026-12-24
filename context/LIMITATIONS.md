@@ -13,7 +13,7 @@ The original design baseline precedes the source SDKs and development package re
 
 The alpha is an incomplete development build. Manual endpoints and explicit
 pinning work on Linux loopback. mDNS discovery, full configuration precedence,
-persistent sessions, heartbeat, robust connection/handshake admission limits,
+full multiplexed sessions, reconnect, robust connection/handshake admission limits,
 complete error mapping, cancellation and full CLI conformance remain open.
 Typed protocol ERROR frames carry code, retryability and request correlation
 to both SDKs. Local socket, TLS and timeout failures still need consistent
@@ -39,6 +39,11 @@ retention or replay. A successful publish write does not prove application
 consumption. Slow or disconnected subscribers can lose events.
 Subscription close attempts a bounded UNSUBSCRIBE acknowledgement when idle;
 concurrent reads and failed connections use socket closure for cleanup.
+Explicit message sessions carry repeated acknowledged MESSAGE frames over one
+TLS connection and exchange PING/PONG every 15 seconds. The receiver closes an
+idle session after 45 seconds and admits one inbound message session per peer.
+The current session does not multiplex RPC, events or files, nor automatically
+reconnect. Concurrent calls to connect for one peer are not yet coalesced.
 The initial API takes a profile directory and explicit endpoint. Python and Node
 profiles must not be modified concurrently by multiple processes. Stop a peer
 before changing its profile with the CLI. Trust-store updates are atomic but

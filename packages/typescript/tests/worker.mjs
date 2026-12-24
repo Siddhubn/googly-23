@@ -21,6 +21,11 @@ for await (const line of readline.createInterface({input:process.stdin})) {
   try {
     const c=JSON.parse(line); let result;
     if(c.op==='pair') result=await mesh.pair(c.invite,{verifiedFingerprint:c.invite.cert_sha256,grants:c.grants});
+    else if(c.op==='connect') {await mesh.connect(c.peer,c.endpoint);result=true;}
+    else if(c.op==='disconnect') {await mesh.sessions.get(c.peer)?.close();result=true;}
+    else if(c.op==='ping') {await mesh.sessions.get(c.peer).ping();result=true;}
+    else if(c.op==='sessionCount') result=mesh.inboundSessions.size;
+    else if(c.op==='grant') {await mesh.grant(c.peer,c.grants);result=true;}
     else if(c.op==='send') result=await mesh.send(c.peer,c.value,c.endpoint);
     else if(c.op==='sendDetailed') {
       try {result=await mesh.send(c.peer,c.value,c.endpoint);}

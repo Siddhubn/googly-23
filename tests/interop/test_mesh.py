@@ -49,6 +49,46 @@ class Wire(unittest.TestCase):
                         decode(raw)
 
 class Interop(unittest.IsolatedAsyncioTestCase):
+    async def test_persistent_message_sessions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            python_peer=await Mesh(Path(tmp)/"python").start()
+            node_peer=await Node().start(Path(tmp)/"node")
+            try:
+                invitation=node_peer.info["invite"]
+                python_peer.pair(invitation,verified_fingerprint=invitation["cert_sha256"],grants=["message.receive"])
+                self.assertEqual(await node_peer.cmd(op="pair",invite=python_peer.export_invitation(),grants=["message.receive"]),python_peer.id)
+                session=await python_peer.connect(node_peer.id,endpoint=("127.0.0.1",node_peer.port))
+                self.assertIs(await python_peer.connect(node_peer.id,endpoint=("127.0.0.1",node_peer.port)),session)
+                for number in (1,2):
+                    self.assertEqual(await python_peer.send(node_peer.id,{"number":number}),{"status":"accepted"})
+                self.assertEqual(await node_peer.cmd(op="sessionCount"),1)
+                await session.ping()
+                self.assertEqual((await node_peer.cmd(op="receive"))["value"],{"number":1})
+                self.assertEqual((await node_peer.cmd(op="receive"))["value"],{"number":2})
+                await session.close()
+                self.assertEqual(await node_peer.cmd(op="sessionCount"),0)
+                endpoint={"host":"127.0.0.1","port":python_peer.port}
+                self.assertTrue(await node_peer.cmd(op="connect",peer=python_peer.id,endpoint=endpoint))
+                for number in (3,4):
+                    self.assertEqual(await node_peer.cmd(op="send",peer=python_peer.id,value={"number":number},endpoint=endpoint),{"status":"accepted"})
+                self.assertEqual(len(python_peer.inbound_sessions),1)
+                self.assertTrue(await node_peer.cmd(op="ping",peer=python_peer.id))
+                self.assertEqual((await python_peer.inbox.get())[1],{"number":3})
+                self.assertEqual((await python_peer.inbox.get())[1],{"number":4})
+                python_peer.grant(node_peer.id,[])
+                denied=await node_peer.cmd(op="sendDetailed",peer=python_peer.id,value="denied",endpoint=endpoint)
+                self.assertEqual(denied["code"],"FORBIDDEN")
+                python_peer.grant(node_peer.id,["message.receive"])
+                self.assertEqual(await node_peer.cmd(op="send",peer=python_peer.id,value="restored",endpoint=endpoint),{"status":"accepted"})
+                self.assertTrue(await node_peer.cmd(op="disconnect",peer=python_peer.id))
+                for _ in range(20):
+                    if not python_peer.inbound_sessions:
+                        break
+                    await asyncio.sleep(.01)
+                self.assertFalse(python_peer.inbound_sessions)
+            finally:
+                await asyncio.gather(python_peer.close(),node_peer.close())
+
     async def test_message_iterators(self):
         with tempfile.TemporaryDirectory() as tmp:
             python_peer=await Mesh(Path(tmp)/"python").start()
