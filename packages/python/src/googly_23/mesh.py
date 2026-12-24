@@ -321,6 +321,7 @@ class Mesh:
         self.discovery = None
         self.subscriptions = {}
         self.sessions = {}
+        self.connecting = {}
         self.inbound_sessions = {}
         self.file_inboxes = {}
         self.file_active = set()
@@ -399,6 +400,9 @@ class Mesh:
         return self
     async def close(self):
         self._closed.set()
+        pending=list(self.connecting.values())
+        for task in pending: task.cancel()
+        await asyncio.gather(*pending,return_exceptions=True)
         await asyncio.gather(*(session.close() for session in list(self.sessions.values())), return_exceptions=True)
         if self.discovery:
             await self.discovery.close()
@@ -471,6 +475,29 @@ class Mesh:
         existing = self.sessions.get(peer)
         if existing and not existing.closed:
             return existing
+        if self._closed.is_set() or not self.server:
+            raise MeshError("UNAVAILABLE")
+        pending=self.connecting.get(peer)
+        if pending is None:
+            pending=asyncio.create_task(self._connect_new(peer,endpoint=endpoint,timeout=timeout))
+            self.connecting[peer]=pending
+            def forget(_):
+                if self.connecting.get(peer) is pending:
+                    del self.connecting[peer]
+            pending.add_done_callback(forget)
+        return await asyncio.shield(pending)
+    async def disconnect(self, peer):
+        pending=self.connecting.get(peer)
+        if pending:
+            pending.cancel()
+            await asyncio.gather(pending,return_exceptions=True)
+        session=self.sessions.get(peer)
+        if session:
+            await session.close()
+    async def reconnect(self, peer, *, endpoint=None, timeout=10):
+        await self.disconnect(peer)
+        return await self.connect(peer,endpoint=endpoint,timeout=timeout)
+    async def _connect_new(self, peer, *, endpoint=None, timeout=10):
         if peer not in self.identity.trust or self.identity.trust[peer]["blocked"]:
             raise MeshError("UNAUTHENTICATED")
         async with asyncio.timeout(timeout):

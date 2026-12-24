@@ -49,7 +49,8 @@ Explicit message sessions carry repeated acknowledged MESSAGE frames over one
 TLS connection and exchange PING/PONG every 15 seconds. The receiver closes an
 idle session after 45 seconds and admits one inbound message session per peer.
 The current session does not multiplex RPC, events or files, nor automatically
-reconnect. Concurrent calls to connect for one peer are not yet coalesced.
+reconnect. Concurrent calls to connect for one peer now share an opening
+attempt; explicit `disconnect` and `reconnect` do not replay messages.
 The initial API takes a profile directory and explicit endpoint. Python and Node
 profiles must not be modified concurrently by multiple processes. Stop a peer
 before changing its profile with the CLI. Trust-store updates are atomic but

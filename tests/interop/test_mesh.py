@@ -61,6 +61,25 @@ class Wire(unittest.TestCase):
                         decode(raw)
 
 class Interop(unittest.IsolatedAsyncioTestCase):
+    @unittest.skipUnless(os.environ.get("GOOGLY23_HEARTBEAT_TEST"),"45-second heartbeat test not requested")
+    async def test_automatic_session_heartbeat(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            python_peer=await Mesh(Path(tmp)/"python").start()
+            node_peer=await Node().start(Path(tmp)/"node")
+            try:
+                invitation=node_peer.info["invite"]
+                python_peer.pair(invitation,verified_fingerprint=invitation["cert_sha256"],grants=["message.receive"])
+                await node_peer.cmd(op="pair",invite=python_peer.export_invitation(),grants=["message.receive"])
+                await python_peer.connect(node_peer.id,endpoint=("127.0.0.1",node_peer.port))
+                await node_peer.cmd(op="connect",peer=python_peer.id,endpoint={"host":"127.0.0.1","port":python_peer.port})
+                await asyncio.sleep(47)
+                self.assertEqual(await node_peer.cmd(op="sessionCount"),1)
+                self.assertEqual(len(python_peer.inbound_sessions),1)
+                self.assertEqual(await python_peer.send(node_peer.id,"alive"),{"status":"accepted"})
+                self.assertEqual(await node_peer.cmd(op="send",peer=python_peer.id,value="alive",endpoint={"host":"127.0.0.1","port":python_peer.port}),{"status":"accepted"})
+            finally:
+                await asyncio.gather(python_peer.close(),node_peer.close())
+
     async def test_file_cancel_progress_and_resume(self):
         with tempfile.TemporaryDirectory() as tmp:
             source=Path(tmp)/"source";source.mkdir()
@@ -459,8 +478,9 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                 invitation=node_peer.info["invite"]
                 python_peer.pair(invitation,verified_fingerprint=invitation["cert_sha256"],grants=["message.receive"])
                 self.assertEqual(await node_peer.cmd(op="pair",invite=python_peer.export_invitation(),grants=["message.receive"]),python_peer.id)
-                session=await python_peer.connect(node_peer.id,endpoint=("127.0.0.1",node_peer.port))
-                self.assertIs(await python_peer.connect(node_peer.id,endpoint=("127.0.0.1",node_peer.port)),session)
+                sessions=await asyncio.gather(*(python_peer.connect(node_peer.id,endpoint=("127.0.0.1",node_peer.port)) for _ in range(8)))
+                session=sessions[0]
+                self.assertTrue(all(item is session for item in sessions))
                 for number in (1,2):
                     self.assertEqual(await python_peer.send(node_peer.id,{"number":number}),{"status":"accepted"})
                 self.assertEqual(await node_peer.cmd(op="sessionCount"),1)
@@ -469,8 +489,13 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await node_peer.cmd(op="receive"))["value"],{"number":2})
                 await session.close()
                 self.assertEqual(await node_peer.cmd(op="sessionCount"),0)
+                reopened=await python_peer.reconnect(node_peer.id,endpoint=("127.0.0.1",node_peer.port))
+                self.assertIsNot(reopened,session)
+                self.assertEqual(await python_peer.send(node_peer.id,{"number":"reconnected"}),{"status":"accepted"})
+                self.assertEqual((await node_peer.cmd(op="receive"))["value"],{"number":"reconnected"})
+                await python_peer.disconnect(node_peer.id)
                 endpoint={"host":"127.0.0.1","port":python_peer.port}
-                self.assertTrue(await node_peer.cmd(op="connect",peer=python_peer.id,endpoint=endpoint))
+                self.assertTrue(await node_peer.cmd(op="connectMany",peer=python_peer.id,endpoint=endpoint))
                 for number in (3,4):
                     self.assertEqual(await node_peer.cmd(op="send",peer=python_peer.id,value={"number":number},endpoint=endpoint),{"status":"accepted"})
                 self.assertEqual(len(python_peer.inbound_sessions),1)
@@ -488,6 +513,10 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                         break
                     await asyncio.sleep(.01)
                 self.assertFalse(python_peer.inbound_sessions)
+                self.assertTrue(await node_peer.cmd(op="reconnect",peer=python_peer.id,endpoint=endpoint))
+                self.assertEqual(await node_peer.cmd(op="send",peer=python_peer.id,value="after reconnect",endpoint=endpoint),{"status":"accepted"})
+                self.assertEqual((await python_peer.inbox.get())[1],"restored")
+                self.assertEqual((await python_peer.inbox.get())[1],"after reconnect")
             finally:
                 await asyncio.gather(python_peer.close(),node_peer.close())
 

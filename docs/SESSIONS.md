@@ -1,0 +1,33 @@
+# Persistent message sessions (current source)
+
+Use `connect` when an application will send repeated acknowledged messages to
+one trusted peer. Both SDKs reuse a single authenticated TLS connection for
+those sends. Concurrent calls to `connect` for the same peer share the same
+opening attempt. Each side sends a PING every 15 seconds and closes a channel
+after 45 seconds without a valid inbound frame.
+
+Python:
+
+```python
+session = await mesh.connect(peer_id, endpoint=(host, port))
+await session.send({"hello": "world"})
+await mesh.send(peer_id, {"again": True})
+await mesh.disconnect(peer_id)
+session = await mesh.reconnect(peer_id, endpoint=(host, port))
+```
+
+TypeScript:
+
+```ts
+const session = await mesh.connect(peerId, { host, port });
+await session.send({ hello: "world" });
+await mesh.send(peerId, { again: true });
+await mesh.disconnect(peerId);
+const reopened = await mesh.reconnect(peerId, { host, port });
+```
+
+Reconnect is explicit. The SDK does not replay a message whose acknowledgement
+was lost; the caller must decide whether retry is safe. Current sessions carry
+acknowledged MESSAGE and PING/PONG/CLOSE frames. RPC, events, streams and files
+still use dedicated authenticated connections. Published package alphas
+predate this API.
