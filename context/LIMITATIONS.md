@@ -77,6 +77,16 @@ Filesystem race resistance against a concurrent local attacker and Windows or
 macOS filesystem behavior are not yet proven. Do not use this module as a file
 receiver or claim files:1 transfer conformance.
 
+## Optional local AI transport
+
+`googly_23.ai` and the npm `googly-23/ai` subpath expose a generic registered
+local text provider. This does not run inference by itself. Only text model
+listing, one-shot generation and JSON delta streaming are implemented. There
+is no Ollama/llama.cpp adapter, embedding, speech, multimodal input, automatic
+routing, model transfer or agent delegation. The Node provider callback must
+cooperate with the transport deadline to stop external work. Provider metadata
+is advisory and must not be used as a URL or authorization source.
+
 ## DNS-SD discovery slice
 
 IPv4 DNS-SD encode/decode, opt-in advertisement and lookup are implemented in

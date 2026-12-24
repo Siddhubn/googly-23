@@ -44,6 +44,10 @@ merged through [PR #3](https://github.com/Siddhubn/googly-23/pull/3) at
 - MD-17 partial: local wheel, sdist and npm tarball builds. A source wheel and
   npm tarball installed from local artifacts with offline registry access and
   passed import/CLI smoke checks. See [artifact evidence](VERIFICATION_ARTIFACT_INSTALL_2026-12-23.md).
+- MD-10 partial: optional local text provider registration, model listing,
+  one-shot generation and JSON streaming through registered RPCs in both SDKs.
+  Dual RPC and `ai.infer:<provider>` grants are enforced. No model, provider
+  process or external API is included. See [AI transport evidence](VERIFICATION_AI_TRANSPORT_2026-12-24.md).
 
 ## Verification
 See [baseline evidence](VERIFICATION_2026-12-23.md), [DNS-SD evidence](VERIFICATION_DNS_SD_2026-12-23.md) and [file manifest evidence](VERIFICATION_FILES_2026-12-23.md). Shared wire fixtures
@@ -60,7 +64,7 @@ See [plain-language video evidence](VERIFICATION_PLAIN_LANGUAGE_VIDEO_2026-12-23
   security tests. See [limitations](LIMITATIONS.md) and ADR-010 in
   [decisions](DECISIONS.md).
 - P2 event lifecycle and file transfer remain pending. RPC/capabilities and MD-06 manifests are partial. P3 hardening and MD-09 remain pending.
-- P4–P6 optional MD-10–16 and MD-18 remain pending. P7 release gates and P8
+- P4–P6 optional MD-10–16 and MD-18 remain largely pending. P7 release gates and P8
   stable release gates and subsequent release approvals remain pending.
 
 ## Next actions

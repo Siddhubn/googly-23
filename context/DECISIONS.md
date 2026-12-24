@@ -151,3 +151,13 @@ iterator, then accounts for the encoded frame length. A 256 KiB outstanding
 credit ceiling and 64 KiB DATA frame cap bound buffering. CANCEL targets the
 original request ID and is cooperative; stream END carries terminal status.
 This isolates stream lifecycle while full session multiplexing remains open.
+
+## ADR-023: Optional framework-neutral local AI provider
+
+The first AI slice lives in separate Python and npm modules with no additional
+dependencies or core import side effects. A process explicitly registers local
+provider callbacks and text model metadata. Authenticated callers need both a
+reserved RPC method grant and `ai.infer:<provider>`; model listing filters by
+the latter. Requests bound message count, text bytes and generation options.
+No remote metadata selects an endpoint and no model is downloaded. External
+provider implementations, embedding and routing require separate evidence.

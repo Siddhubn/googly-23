@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from googly_23 import Mesh
 from googly_23.mesh import MeshError, frame
+from googly_23.ai import LocalAI
 from googly_23.wire import decode
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -49,6 +50,44 @@ class Wire(unittest.TestCase):
                         decode(raw)
 
 class Interop(unittest.IsolatedAsyncioTestCase):
+    async def test_local_ai_provider_transport(self):
+        grants=["rpc.invoke:googly-23.ai.models","rpc.invoke:googly-23.ai.generate",
+                "rpc.invoke:googly-23.ai.generate_stream","ai.infer:local.echo"]
+        with tempfile.TemporaryDirectory() as tmp:
+            python_peer=await Mesh(Path(tmp)/"python").start()
+            node_peer=await Node().start(Path(tmp)/"node")
+            ai=LocalAI(python_peer)
+            async def generate(_model,messages,_options):
+                return {"text":messages[-1]["content"],"finish_reason":"stop"}
+            async def stream(_model,messages,_options):
+                for word in messages[-1]["content"].split(" "):
+                    yield {"delta":word}
+            ai.register_provider("local.echo",[{"id":"echo.v1","modalities":["text"],"streaming":True}],generate,stream)
+            messages=[{"role":"user","content":"hello world"}]
+            try:
+                invitation=node_peer.info["invite"]
+                python_peer.pair(invitation,verified_fingerprint=invitation["cert_sha256"],grants=grants)
+                await node_peer.cmd(op="pair",invite=python_peer.export_invitation(),grants=grants)
+                endpoint=("127.0.0.1",node_peer.port)
+                models=await ai.discover_models(node_peer.id,endpoint=endpoint)
+                self.assertEqual(models[0]["id"],"echo.v1")
+                self.assertEqual((await ai.generate(node_peer.id,"local.echo","echo.v1",messages,endpoint=endpoint))["text"],"hello world")
+                async with await ai.generate_stream(node_peer.id,"local.echo","echo.v1",messages,endpoint=endpoint) as response:
+                    self.assertEqual([part["delta"] async for part in response],["hello","world"])
+                node_endpoint={"host":"127.0.0.1","port":python_peer.port}
+                self.assertEqual((await node_peer.cmd(op="aiModels",peer=python_peer.id,endpoint=node_endpoint))[0]["id"],"echo.v1")
+                self.assertEqual((await node_peer.cmd(op="aiGenerate",peer=python_peer.id,provider="local.echo",model="echo.v1",messages=messages,endpoint=node_endpoint))["text"],"hello world")
+                self.assertTrue(await node_peer.cmd(op="aiStreamOpen",key="ai",peer=python_peer.id,provider="local.echo",model="echo.v1",messages=messages,endpoint=node_endpoint))
+                self.assertEqual([(await node_peer.cmd(op="streamNext",key="ai"))["value"]["delta"] for _ in range(2)],["hello","world"])
+                self.assertEqual(await node_peer.cmd(op="streamNext",key="ai"),{"done":True})
+                with self.assertRaises(MeshError) as wrong:
+                    await ai.generate(node_peer.id,"local.echo","missing",messages,endpoint=endpoint)
+                self.assertEqual(wrong.exception.code,"NOT_FOUND")
+                python_peer.grant(node_peer.id,grants[:-1])
+                self.assertEqual((await node_peer.cmd(op="aiGenerate",peer=python_peer.id,provider="local.echo",model="echo.v1",messages=messages,endpoint=node_endpoint))["error"],"FORBIDDEN")
+            finally:
+                await asyncio.gather(python_peer.close(),node_peer.close())
+
     async def test_streaming_rpc(self):
         with tempfile.TemporaryDirectory() as tmp:
             python_peer=await Mesh(Path(tmp)/"python").start()
