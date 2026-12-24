@@ -40,7 +40,7 @@ Required fields are listed; empty object permitted where stated. UUIDs, bounded 
 | STREAM_CREDIT | {bytes:int} | stream required, no reply_to; receiver grants incremental bytes |
 | STREAM_DATA | {data:JSON or base64} | stream and seq required; seq starts 0 increments by 1 |
 | STREAM_END | {status:"ok"|"error",error?:{code,message,retryable}} | stream required, seq = next expected; terminal |
-| FILE_OFFER / FILE_ACCEPT / FILE_CHUNK / FILE_COMMIT / FILE_RESULT | see context/FILES.md | negotiated files:1; authorized offers/chunks |
+| FILE_OFFER / FILE_PAGE / FILE_ACCEPT / FILE_CHUNK / FILE_COMMIT / FILE_RESULT | see context/FILES.md | negotiated files:1; file_pages:1 for bounded ordered manifest pages; authorized offers/chunks |
 
 Capability = {name,version,description?,input_schema?,output_schema?,streaming:boolean,metadata?:object,available:boolean}. Names lowercase dot-separated segments, ASCII [a-z0-9_-], 1–128 chars, topic allows final .* subscription (optional; exact topic required baseline). Metadata <=16 KiB; CAP_RESULT paginate via later extension if too large, baseline cap 128 and frame limit; exclude private metadata by default. Reserved googly-23.* only for modules. Methods same grammar. Timeout_ms 1..120000 default 10000; receiver bounds independently.
 
@@ -54,7 +54,7 @@ send ack indicates validated enqueue; fire-and-forget best effort. Group/broadca
 Stable codes: INVALID_ARGUMENT, INVALID_FRAME, UNSUPPORTED_VERSION, UNSUPPORTED_OPERATION, UNAUTHENTICATED, FORBIDDEN, NOT_FOUND, TIMEOUT, CANCELLED, BUSY, RESOURCE_EXHAUSTED, CONFLICT, INTEGRITY_FAILED, UNAVAILABLE, INTERNAL. Generic sanitized message max 512 chars. Retryable only when retry safe (BUSY/UNAVAILABLE may require idempotency). Framing/auth errors close connection; unauthorized operations may receive FORBIDDEN only authenticated; rate-limit violations close when persistent. Defaults in CLI_CONFIG.md. Avoid reflecting unknown data.
 
 ## 9 Extension contract
-HELLO extensions examples: files:1, ai:1, agents:1, tasks:1, sync:1, mcp:1, relay:1. Extensions invoke registered googly-23.<module>.* RPC methods; permission independent of extension negotiation. Feature docs specify schemas and lifecycle; publish versioned machine schemas during implementation. Unknown extension ignored, not executed. Browser bridge maps authorized SDK calls, not raw wire access. Relay must have a separately reviewed profile before turning on.
+HELLO extensions examples: files:1, file_pages:1, ai:1, agents:1, tasks:1, sync:1, mcp:1, relay:1. Extensions invoke registered googly-23.<module>.* RPC methods; permission independent of extension negotiation. Feature docs specify schemas and lifecycle; publish versioned machine schemas during implementation. Unknown extension ignored, not executed. Browser bridge maps authorized SDK calls, not raw wire access. Relay must have a separately reviewed profile before turning on.
 
 ## 10 Conformance
 Envelope schema is structural only; runtime must apply type-specific, semantic, UTF-8, raw duplicate-key, limit and state checks. Frames fixture includes positive and negative samples, not a cryptographic test suite. Both implementations independently encode/decode fixtures, add per-frame golden fixtures for all types before P2. Test mTLS trust/auth explicitly across runtimes. Protocol edits require ADR, increment appropriate version, update docs, schemas, fixtures and both SDK tests.

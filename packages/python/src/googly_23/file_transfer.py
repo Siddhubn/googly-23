@@ -15,12 +15,13 @@ import sys
 import time
 import uuid
 
-from .files import CHUNK_SIZE, build_manifest, manifest_digest, validate_manifest
+from .files import CHUNK_SIZE, MAX_MANIFEST_BYTES, canonical_json, build_manifest, manifest_digest, validate_manifest
 from .mesh import MeshError, frame, remote_error
 from .wire import encode, read_frame, read_frame_sized
 
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\Z")
 _INBOX = re.compile(r"[a-z0-9_-]{1,64}\Z")
+_PAGE_BYTES=32768
 
 
 class FileTransfer:
@@ -191,11 +192,12 @@ def _commit(root, stage, manifest, transfer_id):
     shutil.rmtree(stage)
 
 
-async def serve_file(mesh, peer, reader, writer, offer):
+async def serve_file(mesh, peer, reader, writer, offer, extensions):
     body=offer["body"]
-    if set(body)!={"transfer_id","inbox","manifest","manifest_sha256"} or "reply_to" in offer or "stream" in offer or "seq" in offer:
+    paged=set(body)=={"transfer_id","inbox","manifest_size","page_count","manifest_sha256"}
+    if not paged and set(body)!={"transfer_id","inbox","manifest","manifest_sha256"} or "reply_to" in offer or "stream" in offer or "seq" in offer:
         raise MeshError("INVALID_FRAME")
-    transfer_id,inbox,manifest,digest=(body[k] for k in ("transfer_id","inbox","manifest","manifest_sha256"))
+    transfer_id,inbox,digest=(body[k] for k in ("transfer_id","inbox","manifest_sha256"))
     if not isinstance(transfer_id,str) or not _UUID.fullmatch(transfer_id) or not isinstance(inbox,str) or not _INBOX.fullmatch(inbox) or not isinstance(digest,str) or not re.fullmatch(r"[0-9a-f]{64}",digest):
         raise MeshError("INVALID_FRAME")
     if not mesh._allowed(peer,"file.offer") or not mesh._allowed(peer,"file.receive:"+inbox):
@@ -203,6 +205,33 @@ async def serve_file(mesh, peer, reader, writer, offer):
     configured=mesh.file_inboxes.get(inbox)
     if not configured:
         raise MeshError("NOT_FOUND")
+    if paged:
+        size,count=body["manifest_size"],body["page_count"]
+        if extensions.get("file_pages")!=1 or type(size) is not int or not 1<=size<=MAX_MANIFEST_BYTES or type(count) is not int or count!=(size+_PAGE_BYTES-1)//_PAGE_BYTES:
+            raise MeshError("INVALID_FRAME")
+        pages=[]
+        async with asyncio.timeout(30):
+            for index in range(count):
+                current=await read_frame(reader)
+                part=current["body"]
+                if current["type"]!="FILE_PAGE" or set(part)!={"transfer_id","index","data"} or part["transfer_id"]!=transfer_id or type(part["index"]) is not int or part["index"]!=index or not isinstance(part["data"],str) or "reply_to" in current or "stream" in current or "seq" in current:
+                    raise MeshError("INVALID_FRAME")
+                try:
+                    data=base64.b64decode(part["data"],validate=True)
+                    if base64.b64encode(data).decode()!=part["data"]: raise ValueError("base64")
+                except (ValueError,TypeError) as exc: raise MeshError("INVALID_FRAME") from exc
+                if len(data)!=min(_PAGE_BYTES,size-index*_PAGE_BYTES): raise MeshError("INVALID_FRAME")
+                pages.append(data)
+        raw=b"".join(pages)
+        if hashlib.sha256(raw).hexdigest()!=digest: raise MeshError("INTEGRITY_FAILED")
+        try:
+            manifest=json.loads(raw.decode("utf-8"))
+            validate_manifest(manifest)
+            if canonical_json(manifest)!=raw: raise ValueError("noncanonical manifest")
+        except (UnicodeError,ValueError,TypeError,RecursionError) as exc: raise MeshError("INVALID_ARGUMENT") from exc
+    else:
+        manifest=body["manifest"]
+        if len(canonical_json(manifest))>512*1024: raise MeshError("RESOURCE_EXHAUSTED")
     try:
         validate_manifest(manifest)
         if manifest_digest(manifest)!=digest:
@@ -302,8 +331,17 @@ async def send_file(mesh,peer,root,inbox,*,endpoint=None,transfer_id=None,timeou
             extensions=await mesh._hello(reader,writer,peer)
             if extensions.get("files")!=1:
                 raise MeshError("UNSUPPORTED_OPERATION")
-            request=frame("FILE_OFFER",{"transfer_id":transfer_id,"inbox":inbox,"manifest":manifest,"manifest_sha256":digest})
+            raw=canonical_json(manifest)
+            paged=len(raw)>512*1024
+            if paged and extensions.get("file_pages")!=1: raise MeshError("UNSUPPORTED_OPERATION")
+            request=frame("FILE_OFFER",{"transfer_id":transfer_id,"inbox":inbox,"manifest_size":len(raw),
+                                         "page_count":(len(raw)+_PAGE_BYTES-1)//_PAGE_BYTES,"manifest_sha256":digest} if paged else
+                          {"transfer_id":transfer_id,"inbox":inbox,"manifest":manifest,"manifest_sha256":digest})
             await mesh._write(writer,request)
+            if paged:
+                for index,start in enumerate(range(0,len(raw),_PAGE_BYTES)):
+                    await mesh._write(writer,frame("FILE_PAGE",{"transfer_id":transfer_id,"index":index,
+                        "data":base64.b64encode(raw[start:start+_PAGE_BYTES]).decode()}))
             reply=await read_frame(reader)
             if reply.get("reply_to")!=request["id"]:
                 raise MeshError("INVALID_FRAME")

@@ -454,7 +454,7 @@ class Mesh:
         w.write(encode(f))
         await w.drain()
     async def _hello(self, r, w, peer):
-        supported = {"files":1}
+        supported = {"files":1,"file_pages":1}
         h = frame("HELLO", dict(peer_id=self.id,min_version=1,max_version=1,extensions=supported,max_frame=MAX))
         await self._write(w,h)
         other = await read_frame(r)
@@ -637,7 +637,7 @@ class Mesh:
                     from .file_transfer import serve_file
                     admission.reschedule(None)
                     try:
-                        await serve_file(self,peer,r,w,f)
+                        await serve_file(self,peer,r,w,f,extensions)
                     except MeshError as exc:
                         await self._write(w,frame("ERROR",{"code":exc.code,"message":"Transfer failed","retryable":exc.retryable},reply_to=exc.request_id or f["id"]))
                     return

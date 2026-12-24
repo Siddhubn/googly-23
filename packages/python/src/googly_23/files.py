@@ -1,8 +1,4 @@
-"""Safe, deterministic file manifest primitives for the files:1 extension.
-
-This module does not transfer or install files. It only inspects regular files
-and creates/validates the bounded manifest used by the future transfer layer.
-"""
+"""Safe, deterministic bounded manifests for the files:1 transfer layer."""
 from __future__ import annotations
 
 import hashlib
@@ -14,7 +10,7 @@ from pathlib import Path
 
 CHUNK_SIZE = 65_536
 MAX_ENTRIES = 4096
-MAX_MANIFEST_BYTES = 512 * 1024
+MAX_MANIFEST_BYTES = 16 * 1024 * 1024
 _DRIVE = re.compile(r"^[A-Za-z]:")
 _RESERVED = re.compile(r"(?i)^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$")
 

@@ -11,7 +11,7 @@ import time
 import unittest
 import uuid
 from googly_23 import Mesh
-from googly_23.files import build_manifest, manifest_digest
+from googly_23.files import build_manifest, canonical_json, manifest_digest
 from googly_23.mesh import MeshError, frame
 from googly_23.ai import LocalAI
 from googly_23.tasks import Tasks
@@ -358,6 +358,54 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(denied["error"],"FORBIDDEN")
             finally:
                 await asyncio.gather(python_peer.close(),node_peer.close())
+
+    async def test_file_manifest_pages_cross_language(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source=Path(tmp)/"source";source.mkdir()
+            for index in range(4096):
+                (source/(f"directory-{index:04d}-"+"x"*104)).mkdir()
+            manifest=build_manifest(source)
+            self.assertGreater(len(canonical_json(manifest)),512*1024)
+            python_peer=await Mesh(Path(tmp)/"python").start()
+            node_peer=await Node().start(Path(tmp)/"node")
+            python_root=Path(tmp)/"python-inbox";node_root=Path(tmp)/"node-inbox"
+            python_peer.configure_inbox("shared",python_root,lambda _peer,_manifest: True)
+            try:
+                await node_peer.cmd(op="configureInbox",name="shared",root=str(node_root))
+                invitation=node_peer.info["invite"]
+                python_peer.pair(invitation,verified_fingerprint=invitation["cert_sha256"],grants=["file.offer","file.receive:shared"])
+                await node_peer.cmd(op="pair",invite=python_peer.export_invitation(),grants=["file.offer","file.receive:shared"])
+                sent=await python_peer.send_file(node_peer.id,source,"shared",endpoint=("127.0.0.1",node_peer.port))
+                self.assertEqual(len(list((node_root/sent["transfer_id"]).iterdir())),4096)
+                received=await node_peer.cmd(op="sendFile",peer=python_peer.id,root=str(source),inbox="shared",endpoint={"host":"127.0.0.1","port":python_peer.port})
+                self.assertEqual(received["status"],"completed")
+                self.assertEqual(len(list((python_root/received["transfer_id"]).iterdir())),4096)
+            finally:
+                await asyncio.gather(python_peer.close(),node_peer.close())
+
+    async def test_file_manifest_page_digest_denial(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sender=await Mesh(Path(tmp)/"sender").start()
+            receiver=await Mesh(Path(tmp)/"receiver").start()
+            receiver.configure_inbox("shared",Path(tmp)/"inbox",lambda _peer,_manifest: True)
+            try:
+                invitation=receiver.export_invitation()
+                sender.pair(invitation,verified_fingerprint=invitation["cert_sha256"])
+                receiver.pair(sender.export_invitation(),verified_fingerprint=sender.export_invitation()["cert_sha256"],grants=["file.offer","file.receive:shared"])
+                reader,writer=await asyncio.open_connection("127.0.0.1",receiver.port,ssl=sender._context(False),server_hostname="googly-23")
+                sender._peer(writer,receiver.id)
+                extensions=await sender._hello(reader,writer,receiver.id)
+                self.assertEqual(extensions["file_pages"],1)
+                raw=canonical_json({"entries":[],"version":1})
+                offer=frame("FILE_OFFER",{"transfer_id":str(uuid.uuid4()),"inbox":"shared","manifest_size":len(raw),"page_count":1,"manifest_sha256":"0"*64})
+                await sender._write(writer,offer)
+                await sender._write(writer,frame("FILE_PAGE",{"transfer_id":offer["body"]["transfer_id"],"index":0,"data":base64.b64encode(raw).decode()}))
+                denied=await read_frame(reader)
+                self.assertEqual(denied["type"],"ERROR")
+                self.assertEqual(denied["body"]["code"],"INTEGRITY_FAILED")
+                writer.close();await writer.wait_closed()
+            finally:
+                await asyncio.gather(sender.close(),receiver.close())
 
     async def test_file_transfer_python(self):
         with tempfile.TemporaryDirectory() as tmp:

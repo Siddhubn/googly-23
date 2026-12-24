@@ -10,7 +10,7 @@
     "reply_to": {"$ref": "#/$defs/uuid"},
     "stream": {"$ref": "#/$defs/uuid"},
     "seq": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
-    "type": {"enum": ["HELLO","HELLO_ACK","PING","PONG","CLOSE","MESSAGE","REQUEST","RESPONSE","ACK","ERROR","CANCEL","SUBSCRIBE","UNSUBSCRIBE","EVENT","CAP_LIST","CAP_RESULT","RPC_REQUEST","RPC_RESULT","STREAM_OPEN","STREAM_CREDIT","STREAM_DATA","STREAM_END","FILE_OFFER","FILE_ACCEPT","FILE_CHUNK","FILE_COMMIT","FILE_RESULT"]},
+    "type": {"enum": ["HELLO","HELLO_ACK","PING","PONG","CLOSE","MESSAGE","REQUEST","RESPONSE","ACK","ERROR","CANCEL","SUBSCRIBE","UNSUBSCRIBE","EVENT","CAP_LIST","CAP_RESULT","RPC_REQUEST","RPC_RESULT","STREAM_OPEN","STREAM_CREDIT","STREAM_DATA","STREAM_END","FILE_OFFER","FILE_PAGE","FILE_ACCEPT","FILE_CHUNK","FILE_COMMIT","FILE_RESULT"]},
     "body": {"type": "object"}
   },
   "$defs": {"uuid": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"}}

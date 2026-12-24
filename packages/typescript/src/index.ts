@@ -2,7 +2,7 @@ import * as tls from "node:tls";
 import { constants as cryptoConstants } from "node:crypto";
 import { isIP } from "node:net";
 import { Discovery } from "./discovery.js";
-import { buildManifest, manifestDigest, type FileManifest } from "./files.js";
+import { buildManifest, canonicalJson, MAX_MANIFEST_BYTES, manifestDigest, validateManifest, type FileManifest } from "./files.js";
 import { configureInbox as prepareInbox, prepare as prepareFile, storeChunk, commit as commitFile, sourceChunk, inboxName, transferId } from "./file_transfer.js";
 import { createHash, randomUUID, X509Certificate } from "node:crypto";
 import { Identity, digest, type Invitation } from "./identity.js";
@@ -361,14 +361,14 @@ export class Mesh {
     return id;
   }
   private async hello(r:Reader,s:tls.TLSSocket,peer:string){
-    const supported={files:1};
+    const supported={files:1,file_pages:1};
     const h=frame("HELLO",{peer_id:this.id,min_version:1,max_version:1,extensions:supported,max_frame:MAX});
     await write(s,h); const other=await r.read(); const b=other.body;
     if(other.type!=="HELLO" || b.peer_id!==peer || b.min_version!==1 || b.max_version!==1 ||
       !b.extensions || typeof b.extensions!=="object" || Array.isArray(b.extensions) || Object.keys(b.extensions).length>32 ||
       Object.entries(b.extensions).some(([k,v])=>k.length<1||k.length>128||!Number.isSafeInteger(v)||Number(v)<1||Number(v)>255) ||
       !Number.isInteger(b.max_frame) || b.max_frame<65536 || b.max_frame>MAX) throw Error("hello");
-    const common=b.extensions.files===1?{files:1}:{};
+    const common=Object.fromEntries(Object.entries(supported).filter(([key,value])=>b.extensions[key]===value));
     await write(s,frame("HELLO_ACK",{version:1,extensions:common,max_frame:b.max_frame},{reply_to:other.id}));
     const ack=await r.read();
     if(ack.type!=="HELLO_ACK" || ack.reply_to!==h.id || ack.body.version!==1 || ack.body.max_frame!==MAX ||
@@ -496,31 +496,56 @@ export class Mesh {
       await write(s,frame("STREAM_END",{status:"error",error:{code,message:"Stream failed",retryable:false}},{stream:streamId,seq}));
     } finally {clearTimeout(timer);}
   }
-  private async serveFile(peer:string,r:Reader,s:tls.TLSSocket,offer:Frame){
+  private async serveFile(peer:string,r:Reader,s:tls.TLSSocket,offer:Frame,extensions:Record<string,number>){
     let current=offer;
     try {
       const b=offer.body;
-      if(Object.keys(b).sort().join(",")!=="inbox,manifest,manifest_sha256,transfer_id" || offer.reply_to || offer.stream || offer.seq!==undefined ||
+      const paged=Object.keys(b).sort().join(",")==="inbox,manifest_sha256,manifest_size,page_count,transfer_id";
+      if(!paged&&Object.keys(b).sort().join(",")!=="inbox,manifest,manifest_sha256,transfer_id" || offer.reply_to || offer.stream || offer.seq!==undefined ||
         typeof b.transfer_id!=="string" || !transferId.test(b.transfer_id) || typeof b.inbox!=="string" || !inboxName.test(b.inbox) ||
         typeof b.manifest_sha256!=="string" || !/^[0-9a-f]{64}$/.test(b.manifest_sha256))throw new MeshError("INVALID_FRAME");
       if(!this.allowed(peer,"file.offer")||!this.allowed(peer,"file.receive:"+b.inbox))throw new MeshError("FORBIDDEN");
       const inbox=this.fileInboxes.get(b.inbox);if(!inbox)throw new MeshError("NOT_FOUND");
+      let manifest:FileManifest;
+      if(paged){
+        if(extensions.file_pages!==1||!Number.isSafeInteger(b.manifest_size)||b.manifest_size<1||b.manifest_size>MAX_MANIFEST_BYTES||
+          !Number.isSafeInteger(b.page_count)||b.page_count!==Math.ceil(b.manifest_size/32768))throw new MeshError("INVALID_FRAME");
+        const pages:Buffer[]=[];
+        const pageTimer=setTimeout(()=>s.destroy(),30000);
+        try{
+          for(let index=0;index<b.page_count;index++){
+            current=await r.read();const part=current.body;
+            if(current.type!=="FILE_PAGE"||Object.keys(part).sort().join(",")!=="data,index,transfer_id"||
+              part.transfer_id!==b.transfer_id||part.index!==index||typeof part.data!=="string"||current.reply_to||current.stream||current.seq!==undefined)
+              throw new MeshError("INVALID_FRAME");
+            const data=Buffer.from(part.data,"base64");
+            if(data.toString("base64")!==part.data||data.length!==Math.min(32768,b.manifest_size-index*32768))throw new MeshError("INVALID_FRAME");
+            pages.push(data);
+          }
+        }finally{clearTimeout(pageTimer);}
+        const raw=Buffer.concat(pages);
+        if(createHash("sha256").update(raw).digest("hex")!==b.manifest_sha256)throw new MeshError("INTEGRITY_FAILED");
+        try{manifest=JSON.parse(raw.toString("utf8"));validateManifest(manifest);if(!canonicalJson(manifest).equals(raw))throw Error();}
+        catch{throw new MeshError("INVALID_ARGUMENT");}
+      }else{
+        manifest=b.manifest as FileManifest;
+        try{if(canonicalJson(manifest).length>512*1024)throw Error();}catch{throw new MeshError("RESOURCE_EXHAUSTED");}
+      }
       let digest:string;
-      try {digest=manifestDigest(b.manifest);}catch {throw new MeshError("INVALID_ARGUMENT");}
+      try {digest=manifestDigest(manifest);}catch {throw new MeshError("INVALID_ARGUMENT");}
       if(digest!==b.manifest_sha256)throw new MeshError("INTEGRITY_FAILED");
       const key=b.inbox+":"+b.transfer_id;
       if(this.fileActive.has(key))throw new MeshError("BUSY",true);
       let approvalTimer:ReturnType<typeof setTimeout>|undefined;
       let approved:boolean;
       try {approved=await Promise.race([
-        Promise.resolve().then(()=>inbox.accept(peer,b.manifest)),
+        Promise.resolve().then(()=>inbox.accept(peer,manifest)),
         new Promise<never>((_resolve,reject)=>{approvalTimer=setTimeout(()=>reject(new MeshError("TIMEOUT")),15000);})
       ]);} finally {if(approvalTimer)clearTimeout(approvalTimer);}
       if(approved!==true)throw new MeshError("FORBIDDEN");
       this.fileActive.add(key);
       s.setTimeout(45000,()=>s.destroy());
       try {
-        const manifest=b.manifest as FileManifest;
         let release!:()=>void;
         const previous=this.filePrepTail;
         this.filePrepTail=new Promise<void>(resolve=>{release=resolve;});
@@ -565,7 +590,7 @@ export class Mesh {
     const f=await r.read(),action=f.type==="MESSAGE"?"message.receive":f.type==="REQUEST"?"message.request":f.type==="CAP_LIST"?"capability.list":f.type==="RPC_REQUEST"?"rpc.invoke:"+String(f.body.method??""):"";
     if(f.type==="FILE_OFFER"){
       if(!("files" in extensions))throw new MeshError("UNSUPPORTED_OPERATION");
-      await this.serveFile(peer,r,s,f);return;
+      await this.serveFile(peer,r,s,f,extensions);return;
     }
     if(f.type==="PING"){await this.serveSession(peer,r,s,f);return;}
     if(f.type==="SUBSCRIBE"){
@@ -739,8 +764,13 @@ export class Mesh {
       const extensions=await this.hello(reader,socket,peer);
       if(!("files" in extensions))throw new MeshError("UNSUPPORTED_OPERATION");
       clearTimeout(timer);socket.setTimeout(45000,()=>socket.destroy());
-      const offer=frame("FILE_OFFER",{transfer_id:id,inbox,manifest,manifest_sha256:digest});
+      const raw=canonicalJson(manifest),paged=raw.length>512*1024;
+      if(paged&&extensions.file_pages!==1)throw new MeshError("UNSUPPORTED_OPERATION");
+      const offer=frame("FILE_OFFER",paged?{transfer_id:id,inbox,manifest_size:raw.length,page_count:Math.ceil(raw.length/32768),manifest_sha256:digest}:
+        {transfer_id:id,inbox,manifest,manifest_sha256:digest});
       await write(socket,offer);
+      if(paged)for(let index=0,start=0;start<raw.length;index++,start+=32768)
+        await write(socket,frame("FILE_PAGE",{transfer_id:id,index,data:raw.subarray(start,start+32768).toString("base64")}));
       const reply=await reader.read();
       if(reply.reply_to!==offer.id)throw new MeshError("INVALID_FRAME");
       if(reply.type==="ERROR")throw remoteError(reply);

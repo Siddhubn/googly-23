@@ -3,7 +3,7 @@ The original design baseline precedes the source SDKs and development package re
 - P0 must verify both runtime X.509 self-signed leaf/ALPN/verification behavior and strict duplicate-key parsing; if unsuitable change via ADR, never weaken crypto.
 - Default loopback requires explicit LAN configuration and bilateral pairing; multicast unavailable/client isolation may require manual endpoint or different network. Offline still needs physical/logical path.
 - Native browser raw sockets unavailable; companion/local signaling and permissions required. Mobile/ARM/IPv6 not validated.
-- Clear JSON/base64 overhead; manifest single-frame size limits file size until pagination implemented; file quotas limit default total.
+- Clear JSON/base64 overhead; paged manifests have a 16 MiB assembly cap and file quotas limit default total.
 - Memory dedup not durable across restarts; no exactly-once effects, global consensus or universal database replication. Sync baseline direct writers only, not arbitrary DB or transitive signed histories.
 - AI models separately provisioned, local provider resource limits; no automatic distributed GPU pooling or making cloud-only AI offline.
 - Relay/store-forward requires separate secure profile; no anonymity or infinite range. Sensitive domains need deployment review/compliance; not safety-critical/emergency replacement.
@@ -70,8 +70,10 @@ all platform artifact gates remain unverified.
 Both SDKs expose deterministic, bounded v1 file manifests and Linux-only
 receiver-approved directory transfer. FILE_OFFER/ACCEPT/CHUNK/COMMIT/RESULT,
 verified staging and same-owner restart resume passed four local language
-pairings. The bounded single-frame manifest has a 512 KiB JSON limit and 4096
-entries; multi-GiB pagination is absent. Quota reservation is per inbox, not
+pairings. Negotiated `file_pages:1` supports ordered 32 KiB pages for manifests
+up to 16 MiB and 4096 entries, while legacy peers remain limited to a 512 KiB
+single-frame manifest. The current 1 GiB transfer quota still prevents
+multi-GiB claims. Quota reservation is per inbox, not
 yet aggregate across the profile. Sender handles report verified bytes and
 send cooperative CANCEL between chunks. Inbox setup removes UUID staging
 older than 24 hours, but there is no background sweeper. A process running as the same
