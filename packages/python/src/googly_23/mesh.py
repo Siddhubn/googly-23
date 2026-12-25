@@ -134,39 +134,50 @@ def unpack(body):
     return body["data"]
 
 class MessageSession:
-    """One authenticated, serialized message connection to a trusted peer."""
+    """One authenticated connection with correlated concurrent replies."""
     def __init__(self, mesh, peer, reader, writer):
         self.mesh, self.peer, self.reader, self.writer = mesh, peer, reader, writer
         self.lock = asyncio.Lock()
+        self.pending = {}
         self.closed = False
+        self.reader_task = asyncio.create_task(self._read_replies())
         self.heartbeat = asyncio.create_task(self._heartbeat())
 
     async def _roundtrip(self, request, expected, timeout):
-        async with self.lock:
-            if self.closed or self.writer.is_closing() or self.peer not in self.mesh.identity.trust or self.mesh.identity.trust[self.peer]["blocked"]:
-                raise MeshError("UNAVAILABLE")
-            try:
-                async with asyncio.timeout(timeout):
+        if self.closed or self.writer.is_closing() or self.peer not in self.mesh.identity.trust or self.mesh.identity.trust[self.peer]["blocked"]:
+            raise MeshError("UNAVAILABLE")
+        if len(self.pending)>=32: raise MeshError("BUSY",True)
+        future=asyncio.get_running_loop().create_future()
+        self.pending[request["id"]]=future
+        try:
+            async with asyncio.timeout(timeout):
+                async with self.lock:
                     await self.mesh._write(self.writer, request)
-                    reply = await read_frame(self.reader)
-                if reply.get("reply_to") != request["id"]:
-                    raise MeshError("INVALID_FRAME")
-                if reply["type"] == "ERROR":
-                    raise remote_error(reply)
-                if reply["type"] != expected:
-                    raise MeshError("INVALID_FRAME")
-                return reply
-            except MeshError as exc:
-                if exc.code in ("FORBIDDEN", "BUSY"):
-                    raise
-                await self._abort()
-                raise
-            except TimeoutError as exc:
-                await self._abort()
-                raise MeshError("TIMEOUT") from exc
-            except (OSError, asyncio.IncompleteReadError) as exc:
-                await self._abort()
-                raise MeshError("UNAVAILABLE") from exc
+                reply=await future
+            if reply["type"]=="ERROR": raise remote_error(reply)
+            if reply["type"]!=expected: raise MeshError("INVALID_FRAME")
+            return reply
+        except MeshError as exc:
+            if exc.code not in ("FORBIDDEN","BUSY"): await self._abort()
+            raise
+        except TimeoutError as exc:
+            await self._abort();raise MeshError("TIMEOUT") from exc
+        except (OSError,asyncio.IncompleteReadError) as exc:
+            await self._abort();raise MeshError("UNAVAILABLE") from exc
+        finally:
+            self.pending.pop(request["id"],None)
+            if not future.done(): future.cancel()
+
+    async def _read_replies(self):
+        try:
+            while not self.closed:
+                reply=await read_frame(self.reader)
+                target=reply.get("reply_to")
+                future=self.pending.get(target)
+                if not future or future.done(): raise MeshError("INVALID_FRAME")
+                future.set_result(reply)
+        except (Exception,asyncio.CancelledError):
+            await self._abort()
 
     async def ping(self, timeout=10):
         nonce = str(uuid.uuid4())
@@ -183,6 +194,21 @@ class MessageSession:
             await self._abort()
             raise MeshError("INVALID_FRAME")
         return reply["body"]
+
+    async def invoke(self, method, params, *, timeout=10):
+        ms=min(120000,max(1,int(timeout*1000)))
+        reply=await self._roundtrip(frame("RPC_REQUEST",dict(method=method,params=params,timeout_ms=ms,streaming=False)),"RPC_RESULT",timeout)
+        if set(reply["body"])!={"value"}:
+            await self._abort();raise MeshError("INVALID_FRAME")
+        return reply["body"]["value"]
+
+    async def request(self,value,*,timeout=10):
+        ms=min(120000,max(1,int(timeout*1000)))
+        reply=await self._roundtrip(frame("REQUEST",dict(**payload(value),timeout_ms=ms)),"RESPONSE",timeout)
+        return unpack(reply["body"])
+
+    async def capabilities(self,filter=None,*,timeout=10):
+        return await self._roundtrip(frame("CAP_LIST",{} if filter is None else {"filter":filter}),"CAP_RESULT",timeout)
 
     async def _heartbeat(self):
         try:
@@ -201,6 +227,10 @@ class MessageSession:
             del self.mesh.sessions[self.peer]
         self.writer.close()
         self.mesh.active.discard(self.writer)
+        for future in self.pending.values():
+            if not future.done(): future.set_exception(MeshError("UNAVAILABLE"))
+        if asyncio.current_task() is not self.reader_task:
+            self.reader_task.cancel()
         if asyncio.current_task() is not self.heartbeat:
             self.heartbeat.cancel()
 
@@ -553,6 +583,40 @@ class Mesh:
             return
         self.inbound_sessions[peer] = writer
         current = first
+        running=set()
+        write_lock=asyncio.Lock()
+        async def respond(kind,body,request):
+            async with write_lock:
+                await self._write(writer,frame(kind,body,reply_to=request["id"]))
+        async def run_rpc(request,handler,ms):
+            try:
+                async with asyncio.timeout(ms/1000):
+                    result=await handler(peer,request["body"]["params"])
+                await respond("RPC_RESULT",{"value":result},request)
+            except TimeoutError:
+                await respond("ERROR",{"code":"TIMEOUT","message":"Handler deadline","retryable":False},request)
+            except MeshError as exc:
+                await respond("ERROR",{"code":exc.code,"message":"Operation failed","retryable":exc.retryable},request)
+            except Exception:
+                await respond("ERROR",{"code":"INTERNAL","message":"Operation failed","retryable":False},request)
+        async def run_request(request,value,ms):
+            try:
+                async with asyncio.timeout(ms/1000):
+                    result=await self.handler(peer,value)
+                await respond("RESPONSE",payload(result),request)
+            except TimeoutError:
+                await respond("ERROR",{"code":"TIMEOUT","message":"Handler deadline","retryable":False},request)
+            except Exception:
+                await respond("ERROR",{"code":"INTERNAL","message":"Operation failed","retryable":False},request)
+        def schedule(coroutine):
+            self.active_handlers+=1
+            task=asyncio.create_task(coroutine)
+            running.add(task)
+            def finished(completed):
+                running.discard(completed)
+                self.active_handlers-=1
+                if not completed.cancelled(): completed.exception()
+            task.add_done_callback(finished)
         try:
             while True:
                 if peer not in self.identity.trust or self.identity.trust[peer]["blocked"]:
@@ -566,6 +630,38 @@ class Mesh:
                 elif kind == "MESSAGE":
                     if not await self._receive_message(peer,current,writer):
                         return
+                elif kind == "RPC_REQUEST":
+                    if set(body)!={"method","params","timeout_ms","streaming"} or type(body["streaming"]) is not bool or body["streaming"] or type(body["timeout_ms"]) is not int or not 1<=body["timeout_ms"]<=120000 or "reply_to" in current or "stream" in current or "seq" in current:
+                        raise MeshError("INVALID_FRAME")
+                    if not isinstance(body["method"],str) or not self._allowed(peer,"rpc.invoke:"+body["method"]):
+                        await respond("ERROR",{"code":"FORBIDDEN","message":"Operation denied","retryable":False},current)
+                    elif body["method"] not in self.rpc_handlers:
+                        await respond("ERROR",{"code":"NOT_FOUND","message":"Capability unavailable","retryable":False},current)
+                    elif self.active_handlers>=8:
+                        await respond("ERROR",{"code":"BUSY","message":"Handler limit","retryable":True},current)
+                    else:
+                        schedule(run_rpc(current,self.rpc_handlers[body["method"]],body["timeout_ms"]))
+                elif kind == "CAP_LIST":
+                    if set(body)-{"filter"} or "filter" in body and (not isinstance(body["filter"],str) or len(body["filter"])>128) or "reply_to" in current or "stream" in current or "seq" in current:
+                        raise MeshError("INVALID_FRAME")
+                    if not self._allowed(peer,"capability.list"):
+                        await respond("ERROR",{"code":"FORBIDDEN","message":"Operation denied","retryable":False},current)
+                    else:
+                        prefix=body.get("filter","")
+                        await respond("CAP_RESULT",{"items":[v for v in self.capabilities_registry.values() if v["name"].startswith(prefix)]},current)
+                elif kind == "REQUEST":
+                    if set(body)!={"kind","data","timeout_ms"} or type(body["timeout_ms"]) is not int or not 1<=body["timeout_ms"]<=120000 or "reply_to" in current or "stream" in current or "seq" in current:
+                        raise MeshError("INVALID_FRAME")
+                    try: value=unpack(body)
+                    except (ValueError,TypeError): raise MeshError("INVALID_FRAME")
+                    if not self._allowed(peer,"message.request"):
+                        await respond("ERROR",{"code":"FORBIDDEN","message":"Operation denied","retryable":False},current)
+                    elif not self.handler:
+                        await respond("ERROR",{"code":"NOT_FOUND","message":"No request handler","retryable":False},current)
+                    elif self.active_handlers>=8:
+                        await respond("ERROR",{"code":"BUSY","message":"Handler limit","retryable":True},current)
+                    else:
+                        schedule(run_request(current,value,body["timeout_ms"]))
                 elif kind == "CLOSE":
                     if set(body) != {"reason"} or not isinstance(body["reason"],str) or len(body["reason"]) > 128:
                         raise MeshError("INVALID_FRAME")
@@ -576,6 +672,8 @@ class Mesh:
                 async with asyncio.timeout(45):
                     current = await read_frame(reader)
         finally:
+            for task in running: task.cancel()
+            if running: await asyncio.gather(*running,return_exceptions=True)
             if self.inbound_sessions.get(peer) is writer:
                 del self.inbound_sessions[peer]
     async def _serve_rpc_stream(self, peer, reader, writer, request, handler, deadline_ms):
@@ -817,7 +915,8 @@ class Mesh:
             raise MeshError("RESOURCE_EXHAUSTED") from exc
         self.capabilities_registry[name] = copy.deepcopy(item)
     async def capabilities(self, peer, *, endpoint=None, filter=None, timeout=10):
-        reply=await self._exchange(peer,endpoint,frame("CAP_LIST",{} if filter is None else {"filter":filter}),timeout)
+        session=self.sessions.get(peer)
+        reply=await session.capabilities(filter,timeout=timeout) if session and not session.closed else await self._exchange(peer,endpoint,frame("CAP_LIST",{} if filter is None else {"filter":filter}),timeout)
         if reply["type"]!="CAP_RESULT" or set(reply["body"])!={"items"} or not isinstance(reply["body"]["items"],list) or len(reply["body"]["items"])>128:
             raise MeshError("INVALID_FRAME")
         try:
@@ -825,6 +924,9 @@ class Mesh:
         except MeshError as exc:
             raise MeshError("INVALID_FRAME") from exc
     async def invoke(self, peer, method, params, *, endpoint=None, timeout=10):
+        session=self.sessions.get(peer)
+        if session and not session.closed:
+            return await session.invoke(method,params,timeout=timeout)
         ms=min(120000,max(1,int(timeout*1000)))
         f=frame("RPC_REQUEST",dict(method=method,params=params,timeout_ms=ms,streaming=False))
         reply=await self._exchange(peer,endpoint,f,timeout)
@@ -893,6 +995,9 @@ class Mesh:
         results = await asyncio.gather(*(deliver(peer) for peer in selected))
         return dict(zip(selected, results))
     async def request(self, peer, value, *, endpoint=None, timeout=10):
+        session=self.sessions.get(peer)
+        if session and not session.closed:
+            return await session.request(value,timeout=timeout)
         reply = await self._exchange(peer,endpoint,frame("REQUEST",dict(**payload(value),timeout_ms=min(120000,max(1,int(timeout*1000))))),timeout)
         if reply["type"] != "RESPONSE":
             raise MeshError("INVALID_FRAME")

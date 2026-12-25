@@ -568,6 +568,46 @@ class Interop(unittest.IsolatedAsyncioTestCase):
             finally:
                 await asyncio.gather(python_peer.close(),node_peer.close())
 
+    async def test_session_rpc_multiplex_cross_language(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            python_peer=await Mesh(Path(tmp)/"python").start()
+            node_peer=await Node().start(Path(tmp)/"node")
+            try:
+                grants=["message.receive","message.request","capability.list","rpc.invoke:test.echo","rpc.invoke:test.slow"]
+                invitation=node_peer.info["invite"]
+                python_peer.pair(invitation,verified_fingerprint=invitation["cert_sha256"],grants=grants)
+                await node_peer.cmd(op="pair",invite=python_peer.export_invitation(),grants=grants)
+                await python_peer.connect(node_peer.id,endpoint=("127.0.0.1",node_peer.port))
+                slow=asyncio.create_task(python_peer.invoke(node_peer.id,"test.slow",{"hold":False}))
+                fast=await asyncio.wait_for(python_peer.invoke(node_peer.id,"test.echo",{"order":"fast"}),.5)
+                self.assertEqual(fast,{"order":"fast"})
+                self.assertEqual(await slow,"late")
+                self.assertEqual(await python_peer.request(node_peer.id,{"via":"session"}),{"via":"session"})
+                self.assertTrue(any(item["name"]=="test.echo" for item in await python_peer.capabilities(node_peer.id)))
+                self.assertEqual(await node_peer.cmd(op="sessionCount"),1)
+                python_peer.register_rpc("test.echo",lambda _peer,value: asyncio.sleep(0,result=value))
+                python_peer.handler=lambda _peer,value: asyncio.sleep(0,result=value)
+                await node_peer.cmd(op="connect",peer=python_peer.id,endpoint={"host":"127.0.0.1","port":python_peer.port})
+                result=await node_peer.cmd(op="invokeMany",peer=python_peer.id,endpoint={"host":"127.0.0.1","port":python_peer.port},items=[
+                    {"method":"test.echo","value":{"n":1}},{"method":"test.echo","value":{"n":2}}])
+                self.assertEqual(result,[{"n":1},{"n":2}])
+                self.assertEqual(await node_peer.cmd(op="request",peer=python_peer.id,value={"from":"node"}),{"from":"node"})
+                self.assertTrue(any(item["name"]=="test.echo" for item in await node_peer.cmd(op="capabilities",peer=python_peer.id)))
+                self.assertEqual(len(python_peer.inbound_sessions),1)
+                python_peer.grant(node_peer.id,["message.receive"])
+                denied=await node_peer.cmd(op="invoke",peer=python_peer.id,method="test.echo",value={"denied":True})
+                self.assertEqual(denied["error"],"FORBIDDEN")
+                python_peer.grant(node_peer.id,grants)
+                self.assertEqual(await node_peer.cmd(op="invoke",peer=python_peer.id,method="test.echo",value={"again":True}),{"again":True})
+                pending=asyncio.create_task(python_peer.invoke(node_peer.id,"test.slow",{"hold":True}))
+                await asyncio.sleep(.05)
+                await python_peer.disconnect(node_peer.id)
+                with self.assertRaises(MeshError) as stopped:
+                    await pending
+                self.assertEqual(stopped.exception.code,"UNAVAILABLE")
+            finally:
+                await asyncio.gather(python_peer.close(),node_peer.close())
+
     async def test_message_iterators(self):
         with tempfile.TemporaryDirectory() as tmp:
             python_peer=await Mesh(Path(tmp)/"python").start()

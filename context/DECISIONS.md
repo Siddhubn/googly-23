@@ -246,3 +246,14 @@ checks the SHA-256 digest and canonical re-encoding before local approval or
 staging. This separate extension preserves transfer interoperability with
 older peers. A larger manifest offered to an older peer is rejected. The
 existing 1 GiB quota, 4096-entry limit and Linux-only receiver policy remain.
+
+## ADR-031: Correlated concurrent calls on persistent sessions
+
+Outgoing Python and TypeScript sessions now use one reader loop and a bounded
+map of request IDs to pending replies. Writes are ordered, while a slow RPC
+handler can finish after later fast calls. Inbound sessions enforce the same
+per-method grants and eight-handler cap as one-shot RPC; pending calls fail on
+connection loss and are never replayed. Messages, request/reply, capability
+listing, RPC and heartbeats share the TLS channel. Streaming RPC, events and
+files retain separate connections until their independent flow control and
+cancellation can be integrated safely.
