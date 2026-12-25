@@ -57,3 +57,22 @@ Task work still open: attempt generation fencing above zero, safe
 retry/reassignment, durable callback replay/reconciliation, approval tokens,
 checkpoint artifacts and the wider optional modules. Do not infer complete
 task or agent conformance from the current callback/lease tests.
+
+## Later continuation — session streams, reconciliation and artifacts
+
+PR #35 merged persistent-session JSON RPC streaming across all four language
+pairings. PR #36 merged explicit nonrenewing worker snapshots and owner
+reconciliation. The host's private Wi-Fi interface passed same-host Python/Node
+TLS and DNS-SD validation; no second device was available. See the linked
+evidence in `STATUS.md`.
+
+The next local change fixes Python mesh shutdown with a live inbound session
+and adds a regression test. The final local wheel, sdist and npm tarball were
+built from current source, installed offline with cached dependencies, and
+the installed wheel/tarball passed bidirectional session stream exchanges.
+See [artifact evidence](VERIFICATION_CURRENT_ARTIFACTS_2026-12-25.md).
+
+Continue from `main` after this change merges. Physical two-device LAN,
+macOS/Windows/ARM64 validation, session file multiplexing and task generation,
+approval and callback replay remain open. The untracked `docs/.Rhistory` is
+user-owned and was not modified.
