@@ -94,7 +94,47 @@ def _missing(stage, manifest):
     return missing
 
 
-def _prepare(root, peer, transfer_id, inbox, manifest, digest):
+def _aggregate_usage(roots):
+    total=0
+    visited=set()
+    inspected=0
+    for root in roots:
+        canonical=root.resolve()
+        if canonical in visited: continue
+        visited.add(canonical)
+        for child in root.iterdir():
+            inspected+=1
+            if inspected>8192: raise MeshError("RESOURCE_EXHAUSTED")
+            if child.name==".googly23-staging":
+                if child.is_symlink() or not child.is_dir(): raise MeshError("RESOURCE_EXHAUSTED")
+                for stage in child.iterdir():
+                    inspected+=1
+                    if inspected>8192: raise MeshError("RESOURCE_EXHAUSTED")
+                    if not _UUID.fullmatch(stage.name): continue
+                    if stage.is_symlink() or not stage.is_dir(): raise MeshError("RESOURCE_EXHAUSTED")
+                    try:
+                        meta=json.loads((stage/"meta.json").read_text())
+                        amount=meta["total"]
+                    except (OSError,ValueError,KeyError,TypeError) as exc: raise MeshError("RESOURCE_EXHAUSTED") from exc
+                    if type(amount) is not int or not 0<=amount<=1024**3: raise MeshError("RESOURCE_EXHAUSTED")
+                    total+=amount
+            elif _UUID.fullmatch(child.name):
+                if child.is_symlink() or not child.is_dir(): raise MeshError("RESOURCE_EXHAUSTED")
+                for directory,dirs,files in os.walk(child,followlinks=False):
+                    inspected+=len(dirs)+len(files)
+                    if inspected>8192: raise MeshError("RESOURCE_EXHAUSTED")
+                    for name in dirs+files:
+                        path=Path(directory)/name
+                        if path.is_symlink(): raise MeshError("RESOURCE_EXHAUSTED")
+                        info=path.stat()
+                        if name in files:
+                            if not stat.S_ISREG(info.st_mode): raise MeshError("RESOURCE_EXHAUSTED")
+                            total+=info.st_size
+            if total>1024**3: return total
+    return total
+
+
+def _prepare(root, peer, transfer_id, inbox, manifest, digest, roots=None):
     total=sum(entry["size"] for entry in manifest["entries"] if entry["kind"]=="file")
     if total > 1024**3:
         raise MeshError("RESOURCE_EXHAUSTED")
@@ -128,7 +168,15 @@ def _prepare(root, peer, transfer_id, inbox, manifest, digest):
             continue
         reservations+=previous.get("total",0)
         owner_count+=previous.get("owner")==peer
-    if reservations+total > 1024**3 or owner_count >= 2:
+    try:
+        aggregate=_aggregate_usage(roots or [root])
+    except OSError as exc:
+        if created: shutil.rmtree(stage,ignore_errors=True)
+        raise MeshError("UNAVAILABLE") from exc
+    except BaseException:
+        if created: shutil.rmtree(stage,ignore_errors=True)
+        raise
+    if reservations+total > 1024**3 or aggregate > 1024**3 or owner_count >= 2:
         if created:
             shutil.rmtree(stage)
         raise MeshError("RESOURCE_EXHAUSTED")
@@ -253,7 +301,8 @@ async def serve_file(mesh, peer, reader, writer, offer, extensions):
     current=offer
     try:
         async with mesh.file_lock:
-            stage,missing=await asyncio.to_thread(_prepare,root,peer,transfer_id,inbox,manifest,digest)
+            stage,missing=await asyncio.to_thread(_prepare,root,peer,transfer_id,inbox,manifest,digest,
+                [configured[0] for configured in mesh.file_inboxes.values()])
         await mesh._write(writer,frame("FILE_ACCEPT",{"transfer_id":transfer_id,"missing":missing,"credit_bytes":262144},reply_to=offer["id"]))
         while True:
             async with asyncio.timeout(45):
@@ -275,7 +324,8 @@ async def serve_file(mesh, peer, reader, writer, offer, extensions):
             elif current["type"]=="FILE_COMMIT":
                 if current["body"]!={"transfer_id":transfer_id,"manifest_sha256":digest} or not mesh._allowed(peer,"file.offer") or not mesh._allowed(peer,"file.receive:"+inbox):
                     raise MeshError("FORBIDDEN")
-                await asyncio.to_thread(_commit,root,stage,manifest,transfer_id)
+                async with mesh.file_lock:
+                    await asyncio.to_thread(_commit,root,stage,manifest,transfer_id)
                 await mesh._write(writer,frame("FILE_RESULT",{"transfer_id":transfer_id,"status":"completed","manifest_sha256":digest},reply_to=current["id"]))
                 return
             elif current["type"]=="CANCEL":

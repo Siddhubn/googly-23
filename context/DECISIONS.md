@@ -278,3 +278,15 @@ unexpected, malformed or overflowing event closes the session rather than
 allowing unbounded buffering or silently promising delivery. Session closure
 ends all subscriptions; resubscription after reconnect remains explicit.
 Standalone subscriptions continue working without a session.
+
+## ADR-034: Aggregate logical file storage quota
+
+The receiver now serializes offer preparation and commit across all configured
+inboxes. It counts the declared sizes of staged transfers and the logical file
+sizes of committed UUID transfer trees across unique inbox roots before
+accepting a new offer. The aggregate cap remains 1 GiB. Scans reject malformed
+staging metadata and stop after 8192 committed/staged entries, bounding work.
+The sender cannot bypass the cap by spreading transfers across inbox names or
+by completing a transfer before starting the next. Unrelated local files and
+concurrent modification by the same OS user remain outside this accounting
+model; the inbox must be private to the process profile.

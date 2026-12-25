@@ -407,6 +407,37 @@ class Interop(unittest.IsolatedAsyncioTestCase):
             finally:
                 await asyncio.gather(sender.close(),receiver.close())
 
+    async def test_aggregate_file_quota_cross_language(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source=Path(tmp)/"source";source.mkdir()
+            (source/"small.bin").write_bytes(b"x"*2048)
+            python_peer=await Mesh(Path(tmp)/"python").start()
+            node_peer=await Node().start(Path(tmp)/"node")
+            python_first=Path(tmp)/"python-first";python_shared=Path(tmp)/"python-shared"
+            node_first=Path(tmp)/"node-first";node_shared=Path(tmp)/"node-shared"
+            try:
+                python_peer.configure_inbox("first",python_first,lambda _peer,_manifest: True)
+                python_peer.configure_inbox("shared",python_shared,lambda _peer,_manifest: True)
+                await node_peer.cmd(op="configureInbox",name="first",root=str(node_first))
+                await node_peer.cmd(op="configureInbox",name="shared",root=str(node_shared))
+                committed=python_first/str(uuid.uuid4());committed.mkdir()
+                with (committed/"large.bin").open("wb") as stream:
+                    stream.truncate(1024**3-1024)
+                staged_id=str(uuid.uuid4())
+                staged=node_first/".googly23-staging"/staged_id;staged.mkdir()
+                (staged/"meta.json").write_text(json.dumps({"owner":"other","transfer_id":staged_id,
+                    "manifest_sha256":"0"*64,"inbox":"first","total":1024**3-1024}))
+                invitation=node_peer.info["invite"]
+                python_peer.pair(invitation,verified_fingerprint=invitation["cert_sha256"],grants=["file.offer","file.receive:shared"])
+                await node_peer.cmd(op="pair",invite=python_peer.export_invitation(),grants=["file.offer","file.receive:shared"])
+                with self.assertRaises(MeshError) as rejected:
+                    await python_peer.send_file(node_peer.id,source,"shared",endpoint=("127.0.0.1",node_peer.port))
+                self.assertEqual(rejected.exception.code,"RESOURCE_EXHAUSTED")
+                result=await node_peer.cmd(op="sendFile",peer=python_peer.id,root=str(source),inbox="shared",endpoint={"host":"127.0.0.1","port":python_peer.port})
+                self.assertEqual(result["error"],"RESOURCE_EXHAUSTED")
+            finally:
+                await asyncio.gather(python_peer.close(),node_peer.close())
+
     async def test_file_transfer_python(self):
         with tempfile.TemporaryDirectory() as tmp:
             source=Path(tmp)/"source"

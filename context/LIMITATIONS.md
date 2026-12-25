@@ -74,10 +74,11 @@ verified staging and same-owner restart resume passed four local language
 pairings. Negotiated `file_pages:1` supports ordered 32 KiB pages for manifests
 up to 16 MiB and 4096 entries, while legacy peers remain limited to a 512 KiB
 single-frame manifest. The current 1 GiB transfer quota still prevents
-multi-GiB claims. Quota reservation is per inbox, not
-yet aggregate across the profile. Sender handles report verified bytes and
-send cooperative CANCEL between chunks. Inbox setup removes UUID staging
-older than 24 hours, but there is no background sweeper. A process running as the same
+multi-GiB claims. The 1 GiB aggregate scan covers configured inbox staging
+reservations and committed transfer trees; unrelated files in those directories
+are not included. Sender handles report verified bytes and send cooperative
+CANCEL between chunks. Inbox setup removes UUID staging older than 24 hours,
+but there is no background sweeper. A process running as the same
 OS user must not modify the private staging or inbox directory concurrently;
 race resistance against that adversary is unproven. Windows and macOS path
 safety is unverified, so the Node receiver rejects file configuration there.
