@@ -26,6 +26,10 @@ ai.registerProvider('local.echo',{
   generate:async(_model,messages)=>({text:messages.at(-1).content,finish_reason:'stop'}),
   generateStream:async function*(_model,messages){for(const word of messages.at(-1).content.split(' '))yield {delta:word};}
 });
+ai.registerEmbeddingProvider('local.embed',{
+  models:[{id:'embed.v1',modalities:['embedding'],streaming:false}],
+  embed:async(model,texts)=>({model_id:model,vectors:texts.map(text=>[text.length,text.split(' ').length])})
+});
 const tasks=new Tasks(mesh);
 const agents=new Agents(mesh,tasks);
 const inputSchema={type:'object',properties:{text:{type:'string',maxLength:1024}},required:['text'],additionalProperties:false};
@@ -82,6 +86,7 @@ for await (const line of readline.createInterface({input:process.stdin})) {
     else if(c.op==='streamClose') {await streams.get(c.key).close();streams.delete(c.key);result=true;}
     else if(c.op==='aiModels') result=await ai.discoverModels(c.peer,c.endpoint);
     else if(c.op==='aiGenerate') result=await ai.generate(c.peer,c.provider,c.model,c.messages,{},c.endpoint);
+    else if(c.op==='aiEmbed') result=await ai.embed(c.peer,c.provider,c.model,c.texts,c.endpoint);
     else if(c.op==='aiStreamOpen') {streams.set(c.key,await ai.generateStream(c.peer,c.provider,c.model,c.messages,{},c.endpoint));result=true;}
     else if(c.op==='agentList') result=await agents.list(c.peer,c.endpoint);
     else if(c.op==='delegate') {taskHandles.set(c.key,await agents.delegate(c.peer,c.type??'demo.echo',c.payload,{endpoint:c.endpoint}));result=true;}

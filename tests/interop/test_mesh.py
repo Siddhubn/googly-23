@@ -469,6 +469,32 @@ class Interop(unittest.IsolatedAsyncioTestCase):
             finally:
                 await asyncio.gather(python_peer.close(),node_peer.close())
 
+    async def test_local_embedding_transport(self):
+        grants=["rpc.invoke:googly-23.ai.models","rpc.invoke:googly-23.ai.embed","ai.embed:local.embed"]
+        with tempfile.TemporaryDirectory() as tmp:
+            python_peer=await Mesh(Path(tmp)/"python").start()
+            node_peer=await Node().start(Path(tmp)/"node")
+            ai=LocalAI(python_peer)
+            async def embed(model,texts):
+                return {"model_id":model,"vectors":[[len(text),len(text.split(" "))] for text in texts]}
+            ai.register_embedding_provider("local.embed",[{"id":"embed.v1","modalities":["embedding"],"streaming":False}],embed)
+            try:
+                invitation=node_peer.info["invite"]
+                python_peer.pair(invitation,verified_fingerprint=invitation["cert_sha256"],grants=grants)
+                await node_peer.cmd(op="pair",invite=python_peer.export_invitation(),grants=grants)
+                endpoint=("127.0.0.1",node_peer.port)
+                self.assertIn({"provider_id":"local.embed","id":"embed.v1","modalities":["embedding"],"streaming":False},await ai.discover_models(node_peer.id,endpoint=endpoint))
+                self.assertEqual((await ai.embed(node_peer.id,"local.embed","embed.v1",["hello world"],endpoint=endpoint))["vectors"],[[11,2]])
+                node_endpoint={"host":"127.0.0.1","port":python_peer.port}
+                self.assertEqual((await node_peer.cmd(op="aiEmbed",peer=python_peer.id,provider="local.embed",model="embed.v1",texts=["hi"],endpoint=node_endpoint))["vectors"],[[2,1]])
+                python_peer.grant(node_peer.id,["rpc.invoke:googly-23.ai.embed"])
+                self.assertEqual((await node_peer.cmd(op="aiEmbed",peer=python_peer.id,provider="local.embed",model="embed.v1",texts=["blocked"],endpoint=node_endpoint))["error"],"FORBIDDEN")
+                with self.assertRaises(MeshError) as invalid:
+                    await ai.embed(node_peer.id,"local.embed","embed.v1",["x"*16385],endpoint=endpoint)
+                self.assertEqual(invalid.exception.code,"INVALID_ARGUMENT")
+            finally:
+                await asyncio.gather(python_peer.close(),node_peer.close())
+
     async def test_streaming_rpc(self):
         with tempfile.TemporaryDirectory() as tmp:
             python_peer=await Mesh(Path(tmp)/"python").start()

@@ -60,8 +60,10 @@ merged through [PR #3](https://github.com/Siddhubn/googly-23/pull/3) at
   passed import/CLI smoke checks. See [artifact evidence](VERIFICATION_ARTIFACT_INSTALL_2026-12-23.md).
 - MD-10 partial: optional local text provider registration, model listing,
   one-shot generation and JSON streaming through registered RPCs in both SDKs.
-  Dual RPC and `ai.infer:<provider>` grants are enforced. No model, provider
-  process or external API is included. See [AI transport evidence](VERIFICATION_AI_TRANSPORT_2026-12-24.md).
+  Optional local embedding callbacks now provide model discovery and bounded
+  vector results. Method and provider grants are enforced. No model, provider
+  process or external API is included. See [AI transport evidence](VERIFICATION_AI_TRANSPORT_2026-12-24.md)
+  and [embedding evidence](VERIFICATION_EMBEDDINGS_2026-12-25.md).
 - MD-11/12 partial: optional task offer/start/status/cancel and
   agent cards/delegation over registered handlers in both SDKs. The
   cross-language test covers both directions, cancellation, schema denial,

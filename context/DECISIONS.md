@@ -257,3 +257,13 @@ connection loss and are never replayed. Messages, request/reply, capability
 listing, RPC and heartbeats share the TLS channel. Streaming RPC, events and
 files retain separate connections until their independent flow control and
 cancellation can be integrated safely.
+
+## ADR-032: Explicit local embedding callbacks
+
+Embedding is a separate optional provider registration and RPC method. Each
+peer still supplies its own installed model and callback; the SDK never
+selects a hosted endpoint or downloads weights. `ai.embed:<provider>` and the
+method grant are both required. Requests cap text count and bytes; responses
+require one finite, equal-width vector per input, a matching model ID and a
+bounded frame. Discovery exposes embedding models only to peers with the
+provider grant. No vector database or automatic model routing is implied.

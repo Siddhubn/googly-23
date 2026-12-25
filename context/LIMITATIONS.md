@@ -86,11 +86,11 @@ untested. Do not call this complete files:1 conformance yet.
 
 ## Optional local AI transport
 
-`googly_23.ai` and the npm `googly-23/ai` subpath expose a generic registered
-local text provider. This does not run inference by itself. Only text model
-listing, one-shot generation and JSON delta streaming are implemented. There
-is no Ollama/llama.cpp adapter, embedding, speech, multimodal input, automatic
-routing, model transfer or agent delegation. The Node provider callback must
+`googly_23.ai` and the npm `googly-23/ai` subpath expose generic registered
+local text and embedding providers. This does not run inference by itself.
+Text listing, one-shot generation, JSON delta streaming and bounded embedding
+vectors are implemented. There is no Ollama/llama.cpp adapter, speech,
+multimodal input, automatic routing, model transfer or agent delegation. The Node provider callback must
 cooperate with the transport deadline to stop external work. Provider metadata
 is advisory and must not be used as a URL or authorization source.
 
