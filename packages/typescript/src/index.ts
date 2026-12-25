@@ -728,7 +728,7 @@ export class Mesh {
         this.filePrepTail=new Promise<void>(resolve=>{release=resolve;});
         await previous;
         let prepared:Awaited<ReturnType<typeof prepareFile>>;
-        try {prepared=await prepareFile(inbox.root,peer,b.transfer_id,b.inbox,manifest,digest);}
+        try {prepared=await prepareFile(inbox.root,peer,b.transfer_id,b.inbox,manifest,digest,[...this.fileInboxes.values()].map(item=>item.root));}
         finally {release();}
         const {stage,missing}=prepared;
         await write(s,frame("FILE_ACCEPT",{transfer_id:b.transfer_id,missing,credit_bytes:262144},{reply_to:offer.id}));
@@ -746,7 +746,12 @@ export class Mesh {
           } else if(current.type==="FILE_COMMIT"){
             if(Object.keys(current.body).sort().join(",")!=="manifest_sha256,transfer_id" || current.body.transfer_id!==b.transfer_id || current.body.manifest_sha256!==digest ||
               !this.allowed(peer,"file.offer")||!this.allowed(peer,"file.receive:"+b.inbox))throw new MeshError("FORBIDDEN");
-            await commitFile(inbox.root,stage,manifest,b.transfer_id);
+            let commitRelease!:()=>void;
+            const beforeCommit=this.filePrepTail;
+            this.filePrepTail=new Promise<void>(resolve=>{commitRelease=resolve;});
+            await beforeCommit;
+            try{await commitFile(inbox.root,stage,manifest,b.transfer_id);}
+            finally{commitRelease();}
             await write(s,frame("FILE_RESULT",{transfer_id:b.transfer_id,status:"completed",manifest_sha256:digest},{reply_to:current.id}));
             return;
           } else if(current.type==="CANCEL"){

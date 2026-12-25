@@ -49,7 +49,53 @@ export async function missingChunks(stage:string,manifest:FileManifest):Promise<
   return missing;
 }
 
-export async function prepare(root:string,peer:string,id:string,inbox:string,manifest:FileManifest,digest:string){
+async function aggregateUsage(roots:string[]){
+  let total=0,inspected=0;
+  const visited=new Set<string>();
+  for(const root of roots){
+    const canonical=resolve(root);
+    if(visited.has(canonical))continue;
+    visited.add(canonical);
+    for(const name of await readdir(root)){
+      if(++inspected>8192)throw new MeshError("RESOURCE_EXHAUSTED");
+      const child=join(root,name);
+      if(name===".googly23-staging"){
+        const info=await lstat(child);
+        if(!info.isDirectory()||info.isSymbolicLink())throw new MeshError("RESOURCE_EXHAUSTED");
+        for(const stageName of await readdir(child)){
+          if(++inspected>8192)throw new MeshError("RESOURCE_EXHAUSTED");
+          if(!transferId.test(stageName))continue;
+          const stage=join(child,stageName),stageInfo=await lstat(stage);
+          if(!stageInfo.isDirectory()||stageInfo.isSymbolicLink())throw new MeshError("RESOURCE_EXHAUSTED");
+          let meta:{total?:unknown};
+          try{meta=JSON.parse(await readFile(join(stage,"meta.json"),"utf8"));}
+          catch{throw new MeshError("RESOURCE_EXHAUSTED");}
+          if(!Number.isSafeInteger(meta.total)||(meta.total as number)<0||(meta.total as number)>1024**3)throw new MeshError("RESOURCE_EXHAUSTED");
+          total+=meta.total as number;
+        }
+      }else if(transferId.test(name)){
+        const info=await lstat(child);
+        if(!info.isDirectory()||info.isSymbolicLink())throw new MeshError("RESOURCE_EXHAUSTED");
+        const pending=[child];
+        while(pending.length){
+          const directory=pending.pop()!;
+          for(const item of await readdir(directory)){
+            if(++inspected>8192)throw new MeshError("RESOURCE_EXHAUSTED");
+            const path=join(directory,item),entry=await lstat(path);
+            if(entry.isSymbolicLink())throw new MeshError("RESOURCE_EXHAUSTED");
+            if(entry.isDirectory())pending.push(path);
+            else if(entry.isFile())total+=entry.size;
+            else throw new MeshError("RESOURCE_EXHAUSTED");
+          }
+        }
+      }
+      if(total>1024**3)return total;
+    }
+  }
+  return total;
+}
+
+export async function prepare(root:string,peer:string,id:string,inbox:string,manifest:FileManifest,digest:string,roots:string[]=[root]){
   validateManifest(manifest);
   const total=manifest.entries.reduce((n,e)=>n+(e.kind==="file"?e.size:0),0);
   if(total>1024**3)throw new MeshError("RESOURCE_EXHAUSTED");
@@ -77,7 +123,9 @@ export async function prepare(root:string,peer:string,id:string,inbox:string,man
       if(previous.owner===peer)ownerCount++;
     }catch {}
   }
-  if(reservations+total>1024**3||ownerCount>=2){if(created)await rm(stage,{recursive:true,force:true});throw new MeshError("RESOURCE_EXHAUSTED");}
+  let aggregate:number;
+  try{aggregate=await aggregateUsage(roots);}catch(error){if(created)await rm(stage,{recursive:true,force:true});throw error instanceof MeshError?error:new MeshError("UNAVAILABLE");}
+  if(reservations+total>1024**3||aggregate>1024**3||ownerCount>=2){if(created)await rm(stage,{recursive:true,force:true});throw new MeshError("RESOURCE_EXHAUSTED");}
   return {stage,missing:await missingChunks(stage,manifest)};
 }
 

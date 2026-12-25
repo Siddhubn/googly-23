@@ -82,12 +82,12 @@ new transfer. Inbox configuration removes UUID staging directories older than
 
 This first transfer slice is limited to Linux validation. Node rejects file
 inbox configuration on other operating systems until path safety is proven.
-The total reservation is bounded per
-inbox to 1 GiB, and only two incomplete transfers per owner are accepted in
-one inbox. Cancellation is cooperative between chunks; a full directory may
+Transfer storage across all configured inboxes is capped at 1 GiB, counting
+committed files and staged reservations. At most two incomplete transfers per
+owner are accepted in one inbox. Cancellation is cooperative between chunks; a full directory may
 finish before a late cancel request. Stale cleanup runs when an inbox is
-configured, not on a background timer. There is no aggregate quota across
-inboxes yet. Do not use a shared inbox directory
+configured, not on a background timer. Quota scanning is bounded and rejects
+malformed staging metadata. Do not use a shared inbox directory
 with other processes running as the same OS user. Published package alphas
 predate this API.
 
