@@ -356,3 +356,12 @@ do not trigger retries or state changes. This avoids renewing unsafe work
 merely to discover its state. It is a method-level extension of `tasks:1`,
 with no new wire frame; older peers may return `NOT_FOUND` and keep the owner
 uncertain. Durable callback replay and safe generation increments remain open.
+
+## ADR-040: Close Python connections before waiting for server shutdown
+
+Python's asyncio TLS server can keep `wait_closed()` pending while a live
+inbound connection remains. The mesh shutdown now closes tracked active
+writers before awaiting server shutdown. A bidirectional Python/Node session
+test keeps the remote peer online while Python closes; the installed wheel
+also passed the same lifecycle check after rebuilding. This changes local
+cleanup order only and does not change the wire protocol.

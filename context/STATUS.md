@@ -1,6 +1,6 @@
 # Persistent development status
 
-Updated 2026-12-25 UTC. Source includes a concurrent RPC session slice. Python and Node development alphas are publicly distributed and predate current source.
+Updated 2026-12-25 UTC. Source includes persistent-session JSON RPC streaming and explicit task reconciliation. Python and Node development alphas are publicly distributed and predate current source.
 
 ## Current phase
 P0 foundation and P1 messaging slice in progress.
@@ -62,7 +62,10 @@ merged through [PR #3](https://github.com/Siddhubn/googly-23/pull/3) at
   correlated request IDs in both SDKs. See [error evidence](VERIFICATION_ERRORS_2026-12-23.md).
 - MD-17 partial: local wheel, sdist and npm tarball builds. A source wheel and
   npm tarball installed from local artifacts with offline registry access and
-  passed import/CLI smoke checks. See [artifact evidence](VERIFICATION_ARTIFACT_INSTALL_2026-12-23.md).
+  passed import/CLI smoke checks. The current source rebuilt all three
+  artifacts; installed wheel and npm tarball exchanged bidirectional session
+  streams over mutual TLS. See [artifact evidence](VERIFICATION_ARTIFACT_INSTALL_2026-12-23.md)
+  and [current artifact evidence](VERIFICATION_CURRENT_ARTIFACTS_2026-12-25.md).
 - MD-10 partial: optional local text provider registration, model listing,
   one-shot generation and JSON streaming through registered RPCs in both SDKs.
   Optional local embedding callbacks now provide model discovery and bounded

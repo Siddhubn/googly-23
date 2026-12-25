@@ -61,6 +61,20 @@ class Wire(unittest.TestCase):
                         decode(raw)
 
 class Interop(unittest.IsolatedAsyncioTestCase):
+    async def test_close_with_live_bidirectional_sessions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            python_peer=await Mesh(Path(tmp)/"python").start()
+            node_peer=await Node().start(Path(tmp)/"node")
+            try:
+                invitation=node_peer.info["invite"]
+                python_peer.pair(invitation,verified_fingerprint=invitation["cert_sha256"],grants=["message.receive"])
+                await node_peer.cmd(op="pair",invite=python_peer.export_invitation(),grants=["message.receive"])
+                await python_peer.connect(node_peer.id,endpoint=("127.0.0.1",node_peer.port))
+                await node_peer.cmd(op="connect",peer=python_peer.id,endpoint={"host":"127.0.0.1","port":python_peer.port})
+                await asyncio.wait_for(python_peer.close(),3)
+            finally:
+                await node_peer.close()
+
     @unittest.skipUnless(os.environ.get("GOOGLY23_HEARTBEAT_TEST"),"45-second heartbeat test not requested")
     async def test_automatic_session_heartbeat(self):
         with tempfile.TemporaryDirectory() as tmp:

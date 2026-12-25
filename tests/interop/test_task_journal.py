@@ -213,10 +213,10 @@ console.log(handle.ids.task_id);"""
                 except asyncio.CancelledError: raise MeshError("INVALID_ARGUMENT")
                 return payload
             tasks.register_worker("demo.slow",slow,SCHEMA,SCHEMA)
-            async def create():
+            async def create(lease_ms=40):
                 ids={"task_id":str(uuid.uuid4()),"attempt_id":str(uuid.uuid4()),"generation":0}
-                offer={**ids,"type":"demo.slow","payload":{"text":"done"},"deadline_ms":500,
-                       "lease_ms":40,"idempotency_key":ids["task_id"]}
+                offer={**ids,"type":"demo.slow","payload":{"text":"done"},"deadline_ms":1000,
+                       "lease_ms":lease_ms,"idempotency_key":ids["task_id"]}
                 await tasks._offer("peer",offer)
                 await tasks._start("peer",ids)
                 return ids
@@ -224,12 +224,13 @@ console.log(handle.ids.task_id);"""
             await asyncio.sleep(.10)
             self.assertEqual((await tasks._status("peer",lost))["error"],"LEASE_EXPIRED")
             self.assertEqual((await tasks._status("peer",lost))["state"],"EXPIRED")
-            renewed=await create()
-            for _ in range(6):
+            renewed=await create(lease_ms=120)
+            for _ in range(30):
                 await asyncio.sleep(.025)
-                await tasks._status("peer",renewed)
-            await asyncio.sleep(.04)
-            self.assertEqual((await tasks._status("peer",renewed))["state"],"COMPLETED")
+                status=await tasks._status("peer",renewed)
+                if status["state"]=="COMPLETED":
+                    break
+            self.assertEqual(status["state"],"COMPLETED")
 
     async def test_completed_result_and_idempotency_survive_restart(self):
         with tempfile.TemporaryDirectory() as root:

@@ -591,11 +591,12 @@ class Mesh:
             self.discovery = None
         if self.server:
             self.server.close()
-            await self.server.wait_closed()
-            self.server = None
         for w in list(self.active):
             w.close()
         await asyncio.gather(*(w.wait_closed() for w in list(self.active)), return_exceptions=True)
+        if self.server:
+            await self.server.wait_closed()
+            self.server = None
         self.subscriptions.clear()
     async def __aenter__(self):
         return await self.start()

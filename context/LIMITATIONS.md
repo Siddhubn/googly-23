@@ -29,6 +29,10 @@ stop their own external work. Binary streams, schema validation and durable
 progress are not implemented. A Node stream
 handler that never resolves its iterator step can retain a handler slot after
 the socket deadline until that step settles.
+Current wheel, sdist and npm tarball passed local offline artifact builds and
+install smoke checks on Linux x86_64. The offline pip checks relied on a
+system-provisioned cryptography package, and npm used a prepopulated cache;
+dependency-closed air-gapped installation and other platforms remain untested.
 The same cap and deadline now apply to request/reply handlers. Neither API
 currently supports wire cancellation or automatic safe retry.
 Capabilities can be advertised and listed, with availability and metadata,
