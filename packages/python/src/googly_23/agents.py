@@ -49,10 +49,10 @@ class Agents:
                 raise MeshError("INVALID_FRAME")
         return response["agents"]
 
-    async def delegate(self,peer,task_type,payload,*,agent_id=None,endpoint=None,deadline_ms=10000):
+    async def delegate(self,peer,task_type,payload,*,agent_id=None,endpoint=None,deadline_ms=10000,lease_ms=30000):
         cards=await self.list(peer,endpoint=endpoint)
         eligible=[card for card in cards if (agent_id is None or card.get("agent_id")==agent_id) and
                   any(task.get("name")==task_type for task in card.get("task_types",[]))]
         if not eligible: raise MeshError("NOT_FOUND")
         chosen=sorted(eligible,key=lambda card:card["agent_id"])[0]
-        return await self.tasks.submit(peer,task_type,payload,endpoint=endpoint,deadline_ms=deadline_ms,agent_id=chosen["agent_id"])
+        return await self.tasks.submit(peer,task_type,payload,endpoint=endpoint,deadline_ms=deadline_ms,lease_ms=lease_ms,agent_id=chosen["agent_id"])

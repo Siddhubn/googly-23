@@ -10,6 +10,29 @@ function fakeMesh(){return {handlers:new Map(),remote:null,caller:'owner',denied
   advertise(){},allowed(_peer,grant){return !this.denied.has(grant);},invoke(_peer,method,value){return this.remote.handlers.get(method)(this.caller,value);}};}
 const schema={type:'object',properties:{text:{type:'string'}},required:['text']};
 
+test('heartbeat renews a short lease and reports progress',async()=>{
+  const workerMesh=fakeMesh(),ownerMesh=fakeMesh();
+  workerMesh.remote=ownerMesh;workerMesh.caller='worker';ownerMesh.remote=workerMesh;
+  const worker=new Tasks(workerMesh),owner=new Tasks(ownerMesh);
+  worker.registerWorker('demo.slow',async(payload,context)=>{
+    context.reportProgress(.5);
+    await new Promise(resolve=>setTimeout(resolve,650));
+    return payload;
+  },schema,schema);
+  const handle=await owner.submit('worker','demo.slow',{text:'renewed'},{deadlineMs:1500,leaseMs:300});
+  await new Promise(resolve=>setTimeout(resolve,420));
+  assert.equal(owner.ownerStatus(handle.ids.task_id).progress,.5);
+  const expires=Date.now()+1000;
+  while(owner.ownerStatus(handle.ids.task_id).state!=='COMPLETED'&&Date.now()<expires)
+    await new Promise(resolve=>setTimeout(resolve,10));
+  assert.equal(owner.ownerStatus(handle.ids.task_id).state,'COMPLETED');
+  const heartbeat=ownerMesh.handlers.get('googly-23.tasks.heartbeat');
+  assert.deepEqual(await heartbeat('worker',{...handle.ids,progress:.8}),{renewed:false});
+  await assert.rejects(heartbeat('worker',{...handle.ids,attempt_id:randomUUID(),progress:.8}),e=>e.code==='NOT_FOUND');
+  ownerMesh.denied.add('tasks.callback:demo.slow');
+  await assert.rejects(heartbeat('worker',{...handle.ids,progress:.8}),e=>e.code==='FORBIDDEN');
+});
+
 test('completion callback binds worker, attempt and scoped grant',async()=>{
   const workerMesh=fakeMesh(),ownerMesh=fakeMesh();
   workerMesh.remote=ownerMesh;workerMesh.caller='worker';ownerMesh.remote=workerMesh;

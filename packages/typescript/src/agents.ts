@@ -44,11 +44,11 @@ export class Agents {
     }
     return cards;
   }
-  async delegate(peer:string,type:string,payload:Json,options:{agentId?:string;endpoint?:{host:string;port:number};deadlineMs?:number}={}){
+  async delegate(peer:string,type:string,payload:Json,options:{agentId?:string;endpoint?:{host:string;port:number};deadlineMs?:number;leaseMs?:number}={}){
     const cards=await this.list(peer,options.endpoint);
     const eligible=cards.filter(card=>(!options.agentId||card.agent_id===options.agentId)&&card.task_types.some(task=>task.name===type));
     if(!eligible.length)throw new MeshError("NOT_FOUND");
     eligible.sort((a,b)=>a.agent_id.localeCompare(b.agent_id));
-    return this.tasks.submit(peer,type,payload,{agentId:eligible[0]!.agent_id,endpoint:options.endpoint,deadlineMs:options.deadlineMs});
+    return this.tasks.submit(peer,type,payload,{agentId:eligible[0]!.agent_id,endpoint:options.endpoint,deadlineMs:options.deadlineMs,leaseMs:options.leaseMs});
   }
 }

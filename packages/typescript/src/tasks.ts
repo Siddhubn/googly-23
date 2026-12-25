@@ -13,7 +13,7 @@ type Worker={handler:(payload:Json,context:TaskContext)=>Promise<Json>;input:Sch
 type RecordState={task_id:string;attempt_id:string;generation:0;type:string;payload:Json;owner:string;digest:string;
   idempotency_key:string;state:string;progress:number;expires:number;leaseExpires:number;lease_ms:number;controller?:AbortController;result?:Json;error?:string};
 type OwnerRecord={task_id:string;attempt_id:string;generation:0;peer:string;type:string;state:string;updated:number;
-  progress?:number;result?:Json;error?:string};
+  progress?:number;result?:Json;error?:string;lease_ms?:number;deadline_at?:number};
 const taskType=/^[a-z0-9_-]+(?:\.[a-z0-9_-]+)*$/;
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const terminal=new Set(["COMPLETED","FAILED","CANCELLED","EXPIRED"]);
@@ -77,6 +77,7 @@ export class Tasks {
     mesh.registerRpc("googly-23.tasks.status",(peer,value)=>this.status(peer,value));
     mesh.registerRpc("googly-23.tasks.cancel",(peer,value)=>this.cancel(peer,value));
     mesh.registerRpc("googly-23.tasks.complete",(peer,value)=>this.complete(peer,value));
+    mesh.registerRpc("googly-23.tasks.heartbeat",(peer,value)=>this.heartbeat(peer,value));
   }
   private loadJournal(){
     if(!this.journalPath||!existsSync(this.journalPath))return;
@@ -105,6 +106,8 @@ export class Tasks {
         typeof entry.attempt_id!=="string"||!uuid.test(entry.attempt_id)||entry.generation!==0||
         typeof entry.peer!=="string"||typeof entry.type!=="string"||!taskType.test(entry.type)||typeof entry.state!=="string"||
         !Number.isFinite(entry.updated)||entry.updated<0||entry.updated>=1e15||
+        (entry.lease_ms!==undefined&&(!Number.isSafeInteger(entry.lease_ms)||entry.lease_ms<1||entry.lease_ms>30000))||
+        (entry.deadline_at!==undefined&&(!Number.isSafeInteger(entry.deadline_at)||entry.deadline_at<0||entry.deadline_at>=1e15))||
         ![...terminal,"CREATED","ACCEPTED","RUNNING"].includes(entry.state)||this.ownerRecords.has(entry.task_id))throw new MeshError("INVALID_ARGUMENT");
       const recovered={...entry};
       if(!terminal.has(recovered.state)){recovered.state="FAILED";recovered.error="RECOVERY_UNCERTAIN";}
@@ -173,6 +176,18 @@ export class Tasks {
     this.updateOwner(record.task_id,v as {state:string;progress?:number;result?:Json;error?:string});
     return {accepted:true};
   }
+  private async heartbeat(peer:string,value:Json):Promise<Json>{
+    if(!value||typeof value!=="object"||Array.isArray(value)||
+      Object.keys(value).sort().join(",")!=="attempt_id,generation,progress,task_id")throw new MeshError("INVALID_ARGUMENT");
+    const v=value as Record<string,Json>;
+    const record=typeof v.task_id==="string"?this.ownerRecords.get(v.task_id):undefined;
+    if(!record||record.peer!==peer||record.attempt_id!==v.attempt_id||record.generation!==v.generation)throw new MeshError("NOT_FOUND");
+    if(!this.mesh.allowed(peer,"tasks.callback:"+record.type))throw new MeshError("FORBIDDEN");
+    if(typeof v.progress!=="number"||!Number.isFinite(v.progress)||v.progress<0||v.progress>1)throw new MeshError("INVALID_ARGUMENT");
+    if(!["ACCEPTED","RUNNING"].includes(record.state)||Date.now()>=(record.deadline_at??0))return {renewed:false};
+    this.updateOwner(record.task_id,{state:"RUNNING",progress:v.progress});
+    return {renewed:true,lease_ms:record.lease_ms!};
+  }
   private getRecord(peer:string,value:Json,action:string){
     if(!value||typeof value!=="object"||Array.isArray(value))throw new MeshError("INVALID_ARGUMENT");
     const v=value as Record<string,Json>;
@@ -228,6 +243,18 @@ export class Tasks {
   }
   private async run(record:RecordState,worker:Worker){
     const controller=record.controller!,remaining=Math.max(1,record.expires-Date.now());
+    let sending=false;
+    const heartbeat=setInterval(async()=>{
+      if(sending||record.state!=="RUNNING"||Date.now()>=record.leaseExpires)return;
+      sending=true;
+      try{
+        const response=await this.mesh.invoke(record.owner,"googly-23.tasks.heartbeat",
+          {task_id:record.task_id,attempt_id:record.attempt_id,generation:record.generation,progress:record.progress},undefined,2000) as {renewed?:boolean;lease_ms?:number};
+        if(response?.renewed===true&&Number.isSafeInteger(response.lease_ms)&&response.lease_ms!>=1&&response.lease_ms!<=30000&&
+          record.state==="RUNNING"&&Date.now()<record.leaseExpires)
+          record.leaseExpires=Math.min(record.expires,Date.now()+response.lease_ms!);
+      }catch{}finally{sending=false;}
+    },Math.max(100,Math.min(10000,record.lease_ms/3)));
     const timer=setInterval(()=>{
       if(record.state!=="RUNNING")return;
       if(Date.now()>=Math.min(record.expires,record.leaseExpires)){
@@ -250,7 +277,7 @@ export class Tasks {
         record.error=controller.signal.aborted?"TIMEOUT":error instanceof MeshError?error.code:"INTERNAL";
       }
     }finally{
-      clearTimeout(timer);this.active--;this.persist();
+      clearTimeout(timer);clearInterval(heartbeat);this.active--;this.persist();
       if(terminal.has(record.state)){
         const callback={task_id:record.task_id,attempt_id:record.attempt_id,generation:record.generation,state:record.state,
           progress:record.progress,...(record.result!==undefined?{result:record.result}:{}),...(record.error?{error:record.error}:{})};
@@ -282,16 +309,18 @@ export class Tasks {
     if(!terminal.has(r.state)){r.state="CANCELLED";this.persist();r.controller?.abort();}
     return {accepted:true};
   }
-  async submit(peer:string,type:string,payload:Json,options:{endpoint?:{host:string;port:number};deadlineMs?:number;agentId?:string;idempotencyKey?:string}={}){
+  async submit(peer:string,type:string,payload:Json,options:{endpoint?:{host:string;port:number};deadlineMs?:number;leaseMs?:number;agentId?:string;idempotencyKey?:string}={}){
     if(typeof type!=="string"||!taskType.test(type))throw new MeshError("INVALID_ARGUMENT");
     const ids={task_id:randomUUID(),attempt_id:randomUUID(),generation:0 as const};
     const deadline=options.deadlineMs??10000;
-    const offer={...ids,type,payload,deadline_ms:deadline,lease_ms:Math.min(deadline,30000),idempotency_key:options.idempotencyKey??ids.task_id,
+    const lease=options.leaseMs??30000;
+    if(!Number.isSafeInteger(deadline)||deadline<1||deadline>300000||!Number.isSafeInteger(lease)||lease<1||lease>30000)throw new MeshError("INVALID_ARGUMENT");
+    const offer={...ids,type,payload,deadline_ms:deadline,lease_ms:Math.min(deadline,lease),idempotency_key:options.idempotencyKey??ids.task_id,
       ...(options.agentId?{agent_id:options.agentId}:{})};
     if(this.ownerRecords.size>=128)for(const [key,record] of this.ownerRecords)
       if(terminal.has(record.state)&&Date.now()-record.updated>3600000)this.ownerRecords.delete(key);
     if(this.ownerRecords.size>=128)throw new MeshError("RESOURCE_EXHAUSTED");
-    this.ownerRecords.set(ids.task_id,{...ids,peer,type,state:"CREATED",updated:Date.now()});
+    this.ownerRecords.set(ids.task_id,{...ids,peer,type,state:"CREATED",updated:Date.now(),lease_ms:offer.lease_ms,deadline_at:Date.now()+deadline});
     try{
       this.persist();
       const accepted=await this.mesh.invoke(peer,"googly-23.tasks.offer",offer as Json,options.endpoint);

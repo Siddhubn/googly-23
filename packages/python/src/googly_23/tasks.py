@@ -101,6 +101,7 @@ class Tasks:
         mesh.register_rpc("googly-23.tasks.status",self._status)
         mesh.register_rpc("googly-23.tasks.cancel",self._cancel)
         mesh.register_rpc("googly-23.tasks.complete",self._complete)
+        mesh.register_rpc("googly-23.tasks.heartbeat",self._heartbeat)
 
     def _load_journal(self):
         try:
@@ -133,7 +134,7 @@ class Tasks:
             owners=data.get("owners",[]) if data["version"]==2 else []
             if not isinstance(owners,list) or len(owners)>128: raise ValueError("invalid owner journal")
             for entry in owners:
-                if not isinstance(entry,dict) or not all(isinstance(entry.get(k),str) for k in ("task_id","attempt_id","peer","type","state")) or not EVENT_ID.fullmatch(entry["task_id"]) or not EVENT_ID.fullmatch(entry["attempt_id"]) or entry.get("generation")!=0 or not _TYPE.fullmatch(entry["type"]) or type(entry.get("updated")) not in (int,float) or not 0<=entry["updated"]<10**15 or entry["state"] not in _TERMINAL|{"CREATED","ACCEPTED","RUNNING"}:
+                if not isinstance(entry,dict) or not all(isinstance(entry.get(k),str) for k in ("task_id","attempt_id","peer","type","state")) or not EVENT_ID.fullmatch(entry["task_id"]) or not EVENT_ID.fullmatch(entry["attempt_id"]) or entry.get("generation")!=0 or not _TYPE.fullmatch(entry["type"]) or type(entry.get("updated")) not in (int,float) or not 0<=entry["updated"]<10**15 or entry["state"] not in _TERMINAL|{"CREATED","ACCEPTED","RUNNING"} or ("lease_ms" in entry and (type(entry["lease_ms"]) is not int or not 1<=entry["lease_ms"]<=30000)) or ("deadline_at" in entry and (type(entry["deadline_at"]) is not int or not 0<=entry["deadline_at"]<10**15)):
                     raise ValueError("invalid owner record")
                 if entry["task_id"] in self.owner_records: raise ValueError("duplicate owner record")
                 record=dict(entry)
@@ -217,6 +218,22 @@ class Tasks:
         self._owner_update(value["task_id"],{k:v for k,v in value.items() if k in {"state","progress","result","error"}})
         return {"accepted":True}
 
+    async def _heartbeat(self,peer,value):
+        if not isinstance(value,dict) or set(value)!={"task_id","attempt_id","generation","progress"}:
+            raise MeshError("INVALID_ARGUMENT")
+        record=self.owner_records.get(value["task_id"]) if isinstance(value["task_id"],str) else None
+        if (record is None or record["peer"]!=peer or record["attempt_id"]!=value["attempt_id"] or
+                type(value["generation"]) is not int or record["generation"]!=value["generation"]):
+            raise MeshError("NOT_FOUND")
+        if not self.mesh._allowed(peer,"tasks.callback:"+record["type"]):
+            raise MeshError("FORBIDDEN")
+        if type(value["progress"]) not in (int,float) or not math.isfinite(value["progress"]) or not 0<=value["progress"]<=1:
+            raise MeshError("INVALID_ARGUMENT")
+        if record["state"] not in {"ACCEPTED","RUNNING"} or int(time.time()*1000)>=record.get("deadline_at",0):
+            return {"renewed":False}
+        self._owner_update(value["task_id"],{"state":"RUNNING","progress":value["progress"]})
+        return {"renewed":True,"lease_ms":record["lease_ms"]}
+
     def _record(self, peer, value, action):
         if not isinstance(value,dict) or not {"task_id","attempt_id","generation"} <= set(value):
             raise MeshError("INVALID_ARGUMENT")
@@ -289,6 +306,7 @@ class Tasks:
 
     async def _run(self,record):
         worker=self.workers[record["type"]]
+        heartbeat=asyncio.create_task(self._heartbeat_loop(record))
         try:
             if not self.mesh._allowed(record["owner"],"tasks.submit:"+record["type"]): raise MeshError("FORBIDDEN")
             async with asyncio.timeout_at(record["expires"]):
@@ -304,6 +322,9 @@ class Tasks:
         except Exception:
             if record["state"]=="RUNNING": record["state"]="FAILED";record["error"]="INTERNAL"
         finally:
+            heartbeat.cancel()
+            try: await heartbeat
+            except asyncio.CancelledError: pass
             self._persist()
             if record["state"] in _TERMINAL:
                 callback={k:record[k] for k in ("task_id","attempt_id","generation","state","progress","result","error") if k in record}
@@ -311,6 +332,21 @@ class Tasks:
                     await self.mesh.invoke(record["owner"],"googly-23.tasks.complete",callback,timeout=2)
                 except Exception:
                     pass  # owner polling remains available when callbacks cannot be delivered
+
+    async def _heartbeat_loop(self,record):
+        interval=max(.1,min(10,record["lease_ms"]/3000))
+        while record["state"]=="RUNNING":
+            await asyncio.sleep(interval)
+            if record["state"]!="RUNNING" or asyncio.get_running_loop().time()>=record["lease_expires"]:
+                return
+            callback={k:record[k] for k in ("task_id","attempt_id","generation","progress")}
+            try:
+                response=await self.mesh.invoke(record["owner"],"googly-23.tasks.heartbeat",callback,timeout=2)
+                lease=response.get("lease_ms") if isinstance(response,dict) and response.get("renewed") is True else None
+                if type(lease) is int and 1<=lease<=30000 and record["state"]=="RUNNING" and asyncio.get_running_loop().time()<record["lease_expires"]:
+                    record["lease_expires"]=min(record["expires"],asyncio.get_running_loop().time()+lease/1000)
+            except Exception:
+                pass  # lease expiry remains authoritative if owner cannot be reached
 
     async def _watch_lease(self,record):
         while record["state"]=="RUNNING":
@@ -353,10 +389,11 @@ class Tasks:
             if record["running"]: record["running"].cancel()
         return {"accepted":True}
 
-    async def submit(self,peer,task_type,payload,*,endpoint=None,deadline_ms=10000,agent_id=None,idempotency_key=None):
-        if not isinstance(task_type,str) or not _TYPE.fullmatch(task_type): raise MeshError("INVALID_ARGUMENT")
+    async def submit(self,peer,task_type,payload,*,endpoint=None,deadline_ms=10000,lease_ms=30000,agent_id=None,idempotency_key=None):
+        if not isinstance(task_type,str) or not _TYPE.fullmatch(task_type) or type(deadline_ms) is not int or not 1<=deadline_ms<=300000 or type(lease_ms) is not int or not 1<=lease_ms<=30000:
+            raise MeshError("INVALID_ARGUMENT")
         ids={"task_id":str(uuid.uuid4()),"attempt_id":str(uuid.uuid4()),"generation":0}
-        offer={**ids,"type":task_type,"payload":payload,"deadline_ms":deadline_ms,"lease_ms":min(deadline_ms,30000),
+        offer={**ids,"type":task_type,"payload":payload,"deadline_ms":deadline_ms,"lease_ms":min(deadline_ms,lease_ms),
                "idempotency_key":idempotency_key or ids["task_id"]}
         if agent_id is not None: offer["agent_id"]=agent_id
         if len(self.owner_records)>=128:
@@ -364,7 +401,8 @@ class Tasks:
                 if record["state"] in _TERMINAL and int(time.time()*1000)-record.get("updated",0)>3600000:
                     del self.owner_records[key]
         if len(self.owner_records)>=128: raise MeshError("RESOURCE_EXHAUSTED")
-        self.owner_records[ids["task_id"]]={**ids,"peer":peer,"type":task_type,"state":"CREATED","updated":int(time.time()*1000)}
+        self.owner_records[ids["task_id"]]={**ids,"peer":peer,"type":task_type,"state":"CREATED","updated":int(time.time()*1000),
+                                             "lease_ms":offer["lease_ms"],"deadline_at":int(time.time()*1000)+deadline_ms}
         try:
             self._persist()
             response=await self.mesh.invoke(peer,"googly-23.tasks.offer",offer,endpoint=endpoint)
