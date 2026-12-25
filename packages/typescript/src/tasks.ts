@@ -76,6 +76,7 @@ export class Tasks {
     mesh.registerRpc("googly-23.tasks.start",(peer,value)=>this.start(peer,value));
     mesh.registerRpc("googly-23.tasks.status",(peer,value)=>this.status(peer,value));
     mesh.registerRpc("googly-23.tasks.cancel",(peer,value)=>this.cancel(peer,value));
+    mesh.registerRpc("googly-23.tasks.complete",(peer,value)=>this.complete(peer,value));
   }
   private loadJournal(){
     if(!this.journalPath||!existsSync(this.journalPath))return;
@@ -156,6 +157,22 @@ export class Tasks {
     if(state.error!==undefined)record.error=state.error;
     record.state=state.state;record.updated=Date.now();this.persist();
   }
+  private async complete(peer:string,value:Json):Promise<Json>{
+    if(!value||typeof value!=="object"||Array.isArray(value))throw new MeshError("INVALID_ARGUMENT");
+    const v=value as Record<string,Json>;
+    if(Object.keys(v).some(k=>!["task_id","attempt_id","generation","state","progress","result","error"].includes(k))||
+      !["task_id","attempt_id","generation","state"].every(k=>Object.hasOwn(v,k)))throw new MeshError("INVALID_ARGUMENT");
+    const record=typeof v.task_id==="string"?this.ownerRecords.get(v.task_id):undefined;
+    if(!record||record.peer!==peer||record.attempt_id!==v.attempt_id||record.generation!==v.generation)throw new MeshError("NOT_FOUND");
+    if(!this.mesh.allowed(peer,"tasks.callback:"+record.type))throw new MeshError("FORBIDDEN");
+    if(typeof v.state!=="string"||!terminal.has(v.state))throw new MeshError("INVALID_ARGUMENT");
+    const sameResult=record.result===undefined&&v.result===undefined||
+      record.result!==undefined&&v.result!==undefined&&canonicalJson(record.result).equals(canonicalJson(v.result));
+    if(terminal.has(record.state))return {accepted:record.state===v.state&&sameResult&&record.error===v.error};
+    if(!["ACCEPTED","RUNNING"].includes(record.state))throw new MeshError("CONFLICT");
+    this.updateOwner(record.task_id,v as {state:string;progress?:number;result?:Json;error?:string});
+    return {accepted:true};
+  }
   private getRecord(peer:string,value:Json,action:string){
     if(!value||typeof value!=="object"||Array.isArray(value))throw new MeshError("INVALID_ARGUMENT");
     const v=value as Record<string,Json>;
@@ -232,7 +249,14 @@ export class Tasks {
         record.state=controller.signal.aborted?"EXPIRED":"FAILED";
         record.error=controller.signal.aborted?"TIMEOUT":error instanceof MeshError?error.code:"INTERNAL";
       }
-    }finally{clearTimeout(timer);this.active--;this.persist();}
+    }finally{
+      clearTimeout(timer);this.active--;this.persist();
+      if(terminal.has(record.state)){
+        const callback={task_id:record.task_id,attempt_id:record.attempt_id,generation:record.generation,state:record.state,
+          progress:record.progress,...(record.result!==undefined?{result:record.result}:{}),...(record.error?{error:record.error}:{})};
+        try{await this.mesh.invoke(record.owner,"googly-23.tasks.complete",callback,undefined,2000);}catch{}
+      }
+    }
   }
   private async start(peer:string,value:Json):Promise<Json>{
     if(!value||typeof value!=="object"||Array.isArray(value)||Object.keys(value).sort().join(",")!=="attempt_id,generation,task_id")throw new MeshError("INVALID_ARGUMENT");
