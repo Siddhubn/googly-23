@@ -1,7 +1,9 @@
 """Worker journal recovery must never repeat an ambiguous handler effect."""
 import asyncio
+import json
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 import uuid
@@ -11,20 +13,85 @@ from googly_23.mesh import MeshError
 
 
 class FakeMesh:
-    def register_rpc(self, name, handler): pass
+    def __init__(self):
+        self.handlers={}
+        self.remote=None
+    def register_rpc(self, name, handler): self.handlers[name]=handler
     def advertise(self, card): pass
     def _allowed(self, peer, grant): return True
+    async def invoke(self,peer,method,params,*,endpoint=None):
+        return await self.remote.handlers[method]("owner",params)
 
 
 SCHEMA={"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}
 
 
 class JournalTests(unittest.IsolatedAsyncioTestCase):
+    async def test_owner_journal_interchanges_with_node(self):
+        root_dir=Path(__file__).resolve().parents[2]
+        with tempfile.TemporaryDirectory() as root:
+            path=Path(root)/"python-owner.json"
+            worker_mesh=FakeMesh();worker=Tasks(worker_mesh)
+            async def echo(payload, _ctx): return payload
+            worker.register_worker("demo.echo",echo,SCHEMA,SCHEMA)
+            owner_mesh=FakeMesh();owner_mesh.remote=worker_mesh
+            owner=Tasks(owner_mesh,journal_path=path)
+            handle=await owner.submit("worker","demo.echo",{"text":"from python"})
+            await handle.wait()
+            read_script="""import { Tasks } from './packages/typescript/dist/tasks.js';
+const mesh={registerRpc(){}};
+const task=new Tasks(mesh,process.argv[1]);
+console.log(JSON.stringify(task.ownerStatus(process.argv[2])));"""
+            result=subprocess.run(["node","--input-type=module","-e",read_script,str(path),handle.ids["task_id"]],cwd=root_dir,capture_output=True,text=True,check=True)
+            self.assertEqual(json.loads(result.stdout)["result"],{"text":"from python"})
+
+            node_path=Path(root)/"node-owner.json"
+            write_script="""import { Tasks } from './packages/typescript/dist/tasks.js';
+const mesh={registerRpc(){},invoke(_peer,method){return method.endsWith('offer')?{accepted:true}:{started:true};}};
+const task=new Tasks(mesh,process.argv[1]);
+const handle=await task.submit('worker','demo.echo',{text:'from node'});
+console.log(handle.ids.task_id);"""
+            result=subprocess.run(["node","--input-type=module","-e",write_script,str(node_path)],cwd=root_dir,capture_output=True,text=True,check=True)
+            restored=Tasks(FakeMesh(),journal_path=node_path)
+            self.assertEqual(restored.owner_status(result.stdout.strip())["error"],"RECOVERY_UNCERTAIN")
+
+    async def test_owner_result_and_uncertain_restart_are_durable(self):
+        with tempfile.TemporaryDirectory() as root:
+            worker_mesh=FakeMesh();worker=Tasks(worker_mesh)
+            async def echo(payload, _ctx): return payload
+            worker.register_worker("demo.echo",echo,SCHEMA,SCHEMA)
+            owner_mesh=FakeMesh();owner_mesh.remote=worker_mesh
+            path=Path(root)/"owner.json"
+            owner=Tasks(owner_mesh,journal_path=path)
+            handle=await owner.submit("worker","demo.echo",{"text":"complete"})
+            self.assertEqual((await handle.wait())["state"],"COMPLETED")
+            restored=Tasks(FakeMesh(),journal_path=path)
+            self.assertEqual(restored.owner_status(handle.ids["task_id"])["result"],{"text":"complete"})
+            pending=await owner.submit("worker","demo.echo",{"text":"uncertain"})
+            recovered=Tasks(FakeMesh(),journal_path=path)
+            self.assertEqual(recovered.owner_status(pending.ids["task_id"])["error"],"RECOVERY_UNCERTAIN")
+
+    async def test_owner_rejects_bad_status_and_preserves_terminal_result(self):
+        with tempfile.TemporaryDirectory() as root:
+            worker_mesh=FakeMesh();worker=Tasks(worker_mesh)
+            async def echo(payload, _ctx): return payload
+            worker.register_worker("demo.echo",echo,SCHEMA,SCHEMA)
+            owner_mesh=FakeMesh();owner_mesh.remote=worker_mesh
+            owner=Tasks(owner_mesh,journal_path=Path(root)/"tasks.json")
+            handle=await owner.submit("worker","demo.echo",{"text":"complete"})
+            await handle.wait()
+            task_id=handle.ids["task_id"]
+            with self.assertRaises(MeshError):
+                owner._owner_update(task_id,{"state":"RUNNING","progress":2})
+            owner._owner_update(task_id,{"state":"RUNNING"})
+            self.assertEqual(owner.owner_status(task_id)["result"],{"text":"complete"})
+
     async def test_lease_loss_fences_result_and_status_renews(self):
         with tempfile.TemporaryDirectory() as root:
             tasks=Tasks(FakeMesh(),journal_path=Path(root)/"tasks.json")
             async def slow(payload, _ctx):
-                await asyncio.sleep(.18)
+                try: await asyncio.sleep(.18)
+                except asyncio.CancelledError: raise MeshError("INVALID_ARGUMENT")
                 return payload
             tasks.register_worker("demo.slow",slow,SCHEMA,SCHEMA)
             async def create():
@@ -37,6 +104,7 @@ class JournalTests(unittest.IsolatedAsyncioTestCase):
             lost=await create()
             await asyncio.sleep(.10)
             self.assertEqual((await tasks._status("peer",lost))["error"],"LEASE_EXPIRED")
+            self.assertEqual((await tasks._status("peer",lost))["state"],"EXPIRED")
             renewed=await create()
             for _ in range(6):
                 await asyncio.sleep(.025)

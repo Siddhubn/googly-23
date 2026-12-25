@@ -6,7 +6,8 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { Tasks } from '../dist/tasks.js';
 
-function fakeMesh(){return {registerRpc(){},advertise(){},allowed(){return true;}};}
+function fakeMesh(){return {handlers:new Map(),remote:null,registerRpc(name,handler){this.handlers.set(name,handler);},
+  advertise(){},allowed(){return true;},invoke(_peer,method,value){return this.remote.handlers.get(method)('owner',value);}};}
 const schema={type:'object',properties:{text:{type:'string'}},required:['text']};
 
 test('durable task result, idempotency and uncertain recovery',async()=>{
@@ -37,7 +38,7 @@ test('durable task result, idempotency and uncertain recovery',async()=>{
     assert.equal((await afterCrash.status('peer',second)).error,'RECOVERY_UNCERTAIN');
     assert.deepEqual(await afterCrash.offer('peer',pending),{accepted:false});
     assert.deepEqual(await afterCrash.start('peer',second),{started:false});
-    assert.equal(JSON.parse(readFileSync(path)).version,1);
+    assert.equal(JSON.parse(readFileSync(path)).version,2);
   }finally{rmSync(root,{recursive:true,force:true});}
 });
 
@@ -60,4 +61,24 @@ test('lease loss fences results and status polling renews the lease',async()=>{
   }
   await new Promise(r=>setTimeout(r,30));
   assert.equal((await tasks.status('peer',renewed)).state,'COMPLETED');
+});
+
+test('owner results and uncertain attempts survive journal restart',async()=>{
+  const root=mkdtempSync(join(tmpdir(),'googly23-owner-'));
+  try{
+    const workerMesh=fakeMesh(),worker=new Tasks(workerMesh);
+    worker.registerWorker('demo.echo',async payload=>payload,schema,schema);
+    const ownerMesh=fakeMesh();ownerMesh.remote=workerMesh;
+    const path=join(root,'tasks.json'),owner=new Tasks(ownerMesh,path);
+    const complete=await owner.submit('worker','demo.echo',{text:'complete'});
+    assert.equal((await complete.wait()).state,'COMPLETED');
+    const restored=new Tasks(fakeMesh(),path);
+    assert.deepEqual(restored.ownerStatus(complete.ids.task_id).result,{text:'complete'});
+    assert.throws(()=>owner.updateOwner(complete.ids.task_id,{state:'RUNNING',progress:2}),e=>e.code==='INVALID_FRAME');
+    owner.updateOwner(complete.ids.task_id,{state:'RUNNING'});
+    assert.deepEqual(owner.ownerStatus(complete.ids.task_id).result,{text:'complete'});
+    const pending=await owner.submit('worker','demo.echo',{text:'uncertain'});
+    const recovered=new Tasks(fakeMesh(),path);
+    assert.equal(recovered.ownerStatus(pending.ids.task_id).error,'RECOVERY_UNCERTAIN');
+  }finally{rmSync(root,{recursive:true,force:true});}
 });

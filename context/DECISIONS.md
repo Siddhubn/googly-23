@@ -290,3 +290,16 @@ The sender cannot bypass the cap by spreading transfers across inbox names or
 by completing a transfer before starting the next. Unrelated local files and
 concurrent modification by the same OS user remain outside this accounting
 model; the inbox must be private to the process profile.
+
+## ADR-035: Conservative durable owner snapshots
+
+A version 2 private task journal stores both worker records and bounded owner
+snapshots. A completed result becomes visible through a local owner-status API.
+An owner attempt interrupted by process restart becomes
+`FAILED/RECOVERY_UNCERTAIN`; no offer, start or side effect is replayed. Version
+1 worker-only journals are read and migrated on startup. Owner status updates
+validate progress and error fields, cannot regress from RUNNING to ACCEPTED,
+and cannot overwrite a terminal snapshot. Python and Node journals are
+interchangeable. This slice does not implement callback reconciliation,
+generation fencing beyond zero, operator-approved reassignment or exactly-once
+effects.

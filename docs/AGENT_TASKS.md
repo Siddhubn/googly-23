@@ -69,10 +69,19 @@ atomically replaced JSON file; choose a path inside the peer's private
 profile and run one worker process per journal. Accepted or running tasks
 found after a restart become `FAILED` with `RECOVERY_UNCERTAIN`; completed
 results and idempotency conflicts survive. No handler is replayed after an
-uncertain restart. The journal stores payloads and results, so protect its
-directory as sensitive local data. The default remains memory only.
+uncertain restart. The journal also stores the submitting peer's completed
+outcomes. `tasks.owner_status(task_id)` in Python or
+`tasks.ownerStatus(taskId)` in TypeScript reads that local snapshot. An
+in-flight owner attempt found after restart becomes
+`FAILED/RECOVERY_UNCERTAIN` without automatic replay. The journal stores
+payloads and results, so protect its directory as sensitive local data. The
+default remains memory only. Version 1 worker journals migrate to version 2.
+Python and Node can load each other's version 2 owner journal. Use only one
+process per journal path. Status snapshots reject malformed progress and do
+not move backward from a terminal state. A Python worker also preserves a
+lease-expired state when its handler raises after cancellation.
 
-This slice still has one generation per task and no owner journal, worker
-callbacks, reassignment, automatic retries, approval tokens or remote shell.
+This slice still has one generation per task and no worker callbacks,
+reassignment, automatic retries, approval tokens or remote shell.
 It does not guarantee exactly once effects. Published package alphas predate
 these optional modules.

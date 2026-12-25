@@ -75,6 +75,9 @@ merged through [PR #3](https://github.com/Siddhubn/googly-23/pull/3) at
   Workers now support an optional private durable journal with conservative
   restart recovery and status-renewed leases in both SDKs. See
   [task recovery evidence](VERIFICATION_TASK_RECOVERY_2026-12-24.md).
+  Optional owner journals record completed results and fence uncertain attempts
+  after restart. Cross-language journal exchange and status transition checks
+  passed locally. See [owner journal evidence](VERIFICATION_TASK_OWNER_2026-12-25.md).
 
 ## Verification
 See [baseline evidence](VERIFICATION_2026-12-23.md), [DNS-SD evidence](VERIFICATION_DNS_SD_2026-12-23.md) and [file manifest evidence](VERIFICATION_FILES_2026-12-23.md). Shared wire fixtures
@@ -92,7 +95,7 @@ See [plain-language video evidence](VERIFICATION_PLAIN_LANGUAGE_VIDEO_2026-12-23
   [decisions](DECISIONS.md).
 - P2 event lifecycle and file transfer remain partial. RPC/capabilities and MD-06 need further hardening. P3 hardening and MD-09 remain pending.
 - P4–P6 optional MD-10–16 and MD-18 remain largely pending. Worker journal
-  and lease renewal are a partial task slice; owner coordination, callbacks,
+  and lease renewal are a partial task slice; owner reconciliation, callbacks,
   generations, approval and agent lifecycle remain. P7 release gates and P8
   stable release gates and subsequent release approvals remain pending.
 

@@ -7,6 +7,7 @@ import stat
 import uuid
 import hashlib
 import json
+import math
 import os
 import time
 from pathlib import Path
@@ -69,7 +70,9 @@ class TaskHandle:
     def __init__(self, tasks, peer, endpoint, identifiers, task_type):
         self.tasks,self.peer,self.endpoint,self.ids,self.task_type=tasks,peer,endpoint,identifiers,task_type
     async def status(self):
-        return await self.tasks.mesh.invoke(self.peer,"googly-23.tasks.status",self.ids,endpoint=self.endpoint)
+        state=await self.tasks.mesh.invoke(self.peer,"googly-23.tasks.status",self.ids,endpoint=self.endpoint)
+        self.tasks._owner_update(self.ids["task_id"],state)
+        return state
     async def wait(self, timeout=30):
         async with asyncio.timeout(timeout):
             while True:
@@ -78,7 +81,9 @@ class TaskHandle:
                     return state
                 await asyncio.sleep(.2)
     async def cancel(self):
-        return await self.tasks.mesh.invoke(self.peer,"googly-23.tasks.cancel",{**self.ids,"reason":"caller cancelled"},endpoint=self.endpoint)
+        result=await self.tasks.mesh.invoke(self.peer,"googly-23.tasks.cancel",{**self.ids,"reason":"caller cancelled"},endpoint=self.endpoint)
+        if result=={"accepted":True}: self.tasks._owner_update(self.ids["task_id"],{"state":"CANCELLED"})
+        return result
 
 
 class Tasks:
@@ -87,6 +92,7 @@ class Tasks:
         self.workers={}
         self.records={}
         self.idempotency={}
+        self.owner_records={}
         self.journal_path=Path(journal_path) if journal_path is not None else None
         if self.journal_path is not None:
             self._load_journal()
@@ -108,7 +114,7 @@ class Tasks:
         if len(raw)>2_000_000: raise MeshError("RESOURCE_EXHAUSTED")
         try:
             data=json.loads(raw)
-            if data.get("version")!=1 or not isinstance(data.get("records"),list) or len(data["records"])>128:
+            if data.get("version") not in (1,2) or not isinstance(data.get("records"),list) or len(data["records"])>128:
                 raise ValueError("invalid journal")
             for entry in data["records"]:
                 if not isinstance(entry,dict) or not all(isinstance(entry.get(k),str) for k in ("task_id","attempt_id","owner","type","digest","idempotency_key","state")):
@@ -123,6 +129,16 @@ class Tasks:
                 key=(record["owner"],record["type"],record["idempotency_key"])
                 if key in self.idempotency: raise ValueError("duplicate idempotency key")
                 self.idempotency[key]=(record["task_id"],record["digest"])
+            owners=data.get("owners",[]) if data["version"]==2 else []
+            if not isinstance(owners,list) or len(owners)>128: raise ValueError("invalid owner journal")
+            for entry in owners:
+                if not isinstance(entry,dict) or not all(isinstance(entry.get(k),str) for k in ("task_id","attempt_id","peer","type","state")) or not EVENT_ID.fullmatch(entry["task_id"]) or not EVENT_ID.fullmatch(entry["attempt_id"]) or entry.get("generation")!=0 or not _TYPE.fullmatch(entry["type"]) or type(entry.get("updated")) not in (int,float) or not 0<=entry["updated"]<10**15 or entry["state"] not in _TERMINAL|{"CREATED","ACCEPTED","RUNNING"}:
+                    raise ValueError("invalid owner record")
+                if entry["task_id"] in self.owner_records: raise ValueError("duplicate owner record")
+                record=dict(entry)
+                if record["state"] not in _TERMINAL:
+                    record["state"]="FAILED";record["error"]="RECOVERY_UNCERTAIN"
+                self.owner_records[record["task_id"]]=record
         except (ValueError,TypeError,KeyError) as exc:
             raise MeshError("INVALID_ARGUMENT") from exc
         self._persist()
@@ -131,7 +147,7 @@ class Tasks:
         if self.journal_path is None: return
         records=[{k:v for k,v in record.items() if k not in {"running","expires","lease_expires"}}
                  for record in self.records.values()]
-        raw=json.dumps({"version":1,"records":records},sort_keys=True,separators=(",",":"),allow_nan=False).encode()
+        raw=json.dumps({"version":2,"records":records,"owners":list(self.owner_records.values())},sort_keys=True,separators=(",",":"),allow_nan=False).encode()
         if len(raw)>2_000_000: raise MeshError("RESOURCE_EXHAUSTED")
         parent=self.journal_path.parent
         parent.mkdir(mode=0o700,parents=True,exist_ok=True)
@@ -156,6 +172,30 @@ class Tasks:
         self.workers[task_type]=(handler,input_schema,output_schema,idempotent,agent_id)
         self.mesh.advertise({"name":"tasks."+task_type,"version":"1","streaming":False,"available":True,
                              "metadata":{"idempotent":idempotent}})
+
+    def owner_status(self,task_id):
+        """Read a local owner snapshot; recovered uncertain work is never replayed."""
+        record=self.owner_records.get(task_id)
+        if not record: raise MeshError("NOT_FOUND")
+        return dict(record)
+
+    def _owner_update(self,task_id,state):
+        record=self.owner_records.get(task_id)
+        if record is None: return
+        if not isinstance(state,dict) or not isinstance(state.get("state"),str) or state["state"] not in _TERMINAL|{"ACCEPTED","RUNNING"}:
+            raise MeshError("INVALID_FRAME")
+        if ("progress" in state and (type(state["progress"]) not in (int,float) or not math.isfinite(state["progress"]) or not 0<=state["progress"]<=1)) or ("error" in state and (not isinstance(state["error"],str) or len(state["error"])>128)) or ("result" in state and "error" in state):
+            raise MeshError("INVALID_FRAME")
+        if record["state"] in _TERMINAL:
+            return
+        if record["state"]=="RUNNING" and state["state"]=="ACCEPTED":
+            raise MeshError("INVALID_FRAME")
+        for key in ("result","error","progress"):
+            record.pop(key,None)
+            if key in state: record[key]=state[key]
+        record["state"]=state["state"]
+        record["updated"]=int(time.time()*1000)
+        self._persist()
 
     def _record(self, peer, value, action):
         if not isinstance(value,dict) or not {"task_id","attempt_id","generation"} <= set(value):
@@ -238,11 +278,11 @@ class Tasks:
         except asyncio.CancelledError:
             if record["state"]=="RUNNING": record["state"]="CANCELLED"
         except TimeoutError:
-            record["state"]="EXPIRED";record["error"]="TIMEOUT"
+            if record["state"]=="RUNNING": record["state"]="EXPIRED";record["error"]="TIMEOUT"
         except MeshError as exc:
-            record["state"]="FAILED";record["error"]=exc.code
+            if record["state"]=="RUNNING": record["state"]="FAILED";record["error"]=exc.code
         except Exception:
-            record["state"]="FAILED";record["error"]="INTERNAL"
+            if record["state"]=="RUNNING": record["state"]="FAILED";record["error"]="INTERNAL"
         finally:
             self._persist()
 
@@ -293,8 +333,21 @@ class Tasks:
         offer={**ids,"type":task_type,"payload":payload,"deadline_ms":deadline_ms,"lease_ms":min(deadline_ms,30000),
                "idempotency_key":idempotency_key or ids["task_id"]}
         if agent_id is not None: offer["agent_id"]=agent_id
-        response=await self.mesh.invoke(peer,"googly-23.tasks.offer",offer,endpoint=endpoint)
-        if response!={"accepted":True}: raise MeshError("INVALID_FRAME")
-        started=await self.mesh.invoke(peer,"googly-23.tasks.start",ids,endpoint=endpoint)
-        if started!={"started":True}: raise MeshError("INVALID_FRAME")
+        if len(self.owner_records)>=128:
+            for key,record in list(self.owner_records.items()):
+                if record["state"] in _TERMINAL and int(time.time()*1000)-record.get("updated",0)>3600000:
+                    del self.owner_records[key]
+        if len(self.owner_records)>=128: raise MeshError("RESOURCE_EXHAUSTED")
+        self.owner_records[ids["task_id"]]={**ids,"peer":peer,"type":task_type,"state":"CREATED","updated":int(time.time()*1000)}
+        try:
+            self._persist()
+            response=await self.mesh.invoke(peer,"googly-23.tasks.offer",offer,endpoint=endpoint)
+            if response!={"accepted":True}: raise MeshError("INVALID_FRAME")
+            self._owner_update(ids["task_id"],{"state":"ACCEPTED"})
+            started=await self.mesh.invoke(peer,"googly-23.tasks.start",ids,endpoint=endpoint)
+            if started!={"started":True}: raise MeshError("INVALID_FRAME")
+            self._owner_update(ids["task_id"],{"state":"RUNNING"})
+        except BaseException:
+            self._owner_update(ids["task_id"],{"state":"FAILED","error":"RECOVERY_UNCERTAIN"})
+            raise
         return TaskHandle(self,peer,endpoint,ids,task_type)
