@@ -2,7 +2,7 @@
 
 Use `connect` when an application will make repeated calls to one trusted
 peer. Both SDKs reuse a single authenticated TLS connection for acknowledged
-messages, request/reply, capability listing, JSON RPC and exact-topic events. Concurrent RPC
+messages, request/reply, capability listing, JSON RPC, JSON streaming RPC and exact-topic events. Concurrent RPC
 requests have correlated replies and a bounded in-flight limit. Concurrent
 calls to `connect` for the same peer share the same
 opening attempt. Each side sends a PING every 15 seconds and closes a channel
@@ -38,5 +38,6 @@ Reconnect is explicit. The SDK does not replay an operation whose reply was
 lost; the caller must decide whether retry is safe. PING/PONG continues during
 long RPC calls. Session disconnect fails pending requests and ends subscriptions.
 Event queues hold at most 32 items; an overloaded or malformed stream closes
-the session. Streaming RPC and files still use dedicated authenticated connections. Published
+the session. Up to four JSON streams share a session, with one pending DATA
+frame per stream and pull-driven credit. Files still use dedicated authenticated connections. Published
 package alphas predate this API.

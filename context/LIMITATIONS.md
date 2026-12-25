@@ -21,10 +21,12 @@ MeshError mapping; callers may encounter runtime-specific exceptions there.
 RPC handlers are limited to eight concurrent calls per receiver and observe a
 receiver deadline. Node handlers must honor the supplied AbortSignal for prompt
 resource release; a handler that never settles keeps its slot occupied.
-JSON RPC streams use a dedicated TLS connection per stream, with one DATA frame
-per consumer credit and a 64 KiB encoded frame cap. Cancellation is cooperative;
-handlers must stop their own external work. Binary streams, multiplexed streams,
-schema validation and durable progress are not implemented. A Node stream
+JSON RPC streams share an established persistent session, or use a dedicated
+TLS connection when no session exists. Each stream sends one DATA frame per
+consumer credit with a 64 KiB encoded frame cap; a session allows four active
+streams and one queued frame each. Cancellation is cooperative; handlers must
+stop their own external work. Binary streams, schema validation and durable
+progress are not implemented. A Node stream
 handler that never resolves its iterator step can retain a handler slot after
 the socket deadline until that step settles.
 The same cap and deadline now apply to request/reply handlers. Neither API
@@ -49,7 +51,7 @@ Explicit sessions carry acknowledged MESSAGE frames, request/reply,
 capability listing, concurrent JSON RPC and exact-topic events over one TLS connection, and
 exchange PING/PONG every 15 seconds. The receiver closes an idle session
 after 45 seconds and admits one inbound session per peer. The current session
-does not multiplex streaming RPC or files, nor automatically
+does not multiplex files or automatically
 reconnect. Concurrent calls to connect for one peer now share an opening
 attempt; explicit `disconnect` and `reconnect` do not replay messages.
 The initial API takes a profile directory and explicit endpoint. Python and Node
@@ -141,3 +143,7 @@ real subnet behavior, cache poisoning and spoofed mDNS flood handling need
 further verification. Hints are never trust. A discovered endpoint is used
 only after the peer ID is already trusted and mutual TLS validates the exact
 certificate pin.
+On 2026-12-25 the active Wi-Fi address was private (10.50.0.175/24), and a
+same-host Python/Node test bound that interface and exchanged messages and
+DNS-SD hints. This exercises the Wi-Fi interface path but not a second device,
+physical multicast propagation, client isolation or firewall behavior.

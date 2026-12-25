@@ -36,6 +36,13 @@ try {
 }
 ```
 
-The current stream uses a separate connection, supports JSON values only, and
-limits each encoded DATA frame to 64 KiB. Grant, deadline, handler admission
-and frame credit checks apply. The published package alphas predate this API.
+When `mesh.connect(...)` has opened a persistent session to the peer,
+`invoke_stream` / `invokeStream` multiplexes streams with ordinary RPC,
+messages, events and PING on that authenticated connection. Otherwise it
+opens a dedicated authenticated connection. Each session permits at most four
+active streams; each stream buffers at most one DATA frame. Closing one stream
+does not close the session. Disconnect fails all active streams.
+
+Streams support JSON values only and limit each encoded DATA frame to 64 KiB.
+Grant, deadline, handler admission and per-chunk frame credit checks apply.
+The published package alphas predate this API.

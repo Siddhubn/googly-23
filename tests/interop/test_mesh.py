@@ -559,11 +559,13 @@ class Interop(unittest.IsolatedAsyncioTestCase):
             async def generate(_peer, value):
                 for index in range(value["count"]):
                     yield {"index":index,"text":"x"*(index*500)} if value.get("vary") else {"index":index}
+            async def echo(_peer,value): return value
             python_peer.register_rpc_stream("test.stream",generate)
+            python_peer.register_rpc("test.echo",echo)
             try:
                 invitation=node_peer.info["invite"]
-                python_peer.pair(invitation,verified_fingerprint=invitation["cert_sha256"],grants=["rpc.invoke:test.stream"])
-                await node_peer.cmd(op="pair",invite=python_peer.export_invitation(),grants=["rpc.invoke:test.stream"])
+                python_peer.pair(invitation,verified_fingerprint=invitation["cert_sha256"],grants=["rpc.invoke:test.stream","rpc.invoke:test.echo"])
+                await node_peer.cmd(op="pair",invite=python_peer.export_invitation(),grants=["rpc.invoke:test.stream","rpc.invoke:test.echo"])
                 async with await python_peer.invoke_stream(node_peer.id,"test.stream",{"count":3},endpoint=("127.0.0.1",node_peer.port)) as stream:
                     self.assertEqual([item async for item in stream],[{"index":0},{"index":1},{"index":2}])
                 async with await python_peer.invoke_stream(node_peer.id,"test.stream",{"count":3,"vary":True},endpoint=("127.0.0.1",node_peer.port)) as stream:
@@ -580,7 +582,7 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(MeshError) as denied_stream:
                     await anext(stream)
                 self.assertEqual(denied_stream.exception.code,"FORBIDDEN")
-                self.assertTrue(await node_peer.cmd(op="grant",peer=python_peer.id,grants=["rpc.invoke:test.stream"]))
+                self.assertTrue(await node_peer.cmd(op="grant",peer=python_peer.id,grants=["rpc.invoke:test.stream","rpc.invoke:test.echo"]))
                 endpoint={"host":"127.0.0.1","port":python_peer.port}
                 self.assertTrue(await node_peer.cmd(op="streamOpen",key="one",peer=python_peer.id,value={"count":3},endpoint=endpoint))
                 for index in range(3):
@@ -592,6 +594,32 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(await node_peer.cmd(op="streamOpen",key="cancel",peer=python_peer.id,value={"count":100},endpoint=endpoint))
                 self.assertEqual((await node_peer.cmd(op="streamNext",key="cancel"))["value"],{"index":0})
                 self.assertTrue(await node_peer.cmd(op="streamClose",key="cancel"))
+                await python_peer.connect(node_peer.id,endpoint=("127.0.0.1",node_peer.port))
+                first=await python_peer.invoke_stream(node_peer.id,"test.stream",{"count":3})
+                second=await python_peer.invoke_stream(node_peer.id,"test.stream",{"count":2,"vary":True})
+                self.assertEqual(await anext(first),{"index":0})
+                await python_peer.sessions[node_peer.id].ping()
+                self.assertEqual(await python_peer.invoke(node_peer.id,"test.echo",{"during":"stream"}),{"during":"stream"})
+                self.assertEqual((await anext(second))["text"],"")
+                self.assertEqual([item async for item in first],[{"index":1},{"index":2}])
+                self.assertEqual([item["index"] async for item in second],[1])
+                self.assertFalse(python_peer.sessions[node_peer.id].closed)
+                self.assertTrue(await node_peer.cmd(op="connect",peer=python_peer.id,endpoint=endpoint))
+                self.assertTrue(await node_peer.cmd(op="streamOpen",key="session",peer=python_peer.id,value={"count":3},endpoint=endpoint))
+                self.assertEqual((await node_peer.cmd(op="streamNext",key="session"))["value"],{"index":0})
+                self.assertTrue(await node_peer.cmd(op="ping",peer=python_peer.id))
+                self.assertEqual(await node_peer.cmd(op="invoke",peer=python_peer.id,method="test.echo",value={"during":"stream"},endpoint=endpoint),{"during":"stream"})
+                self.assertEqual((await node_peer.cmd(op="streamNext",key="session"))["value"],{"index":1})
+                self.assertTrue(await node_peer.cmd(op="streamClose",key="session"))
+                self.assertTrue(await node_peer.cmd(op="streamOpen",key="session-again",peer=python_peer.id,value={"count":1},endpoint=endpoint))
+                self.assertEqual((await node_peer.cmd(op="streamNext",key="session-again"))["value"],{"index":0})
+                self.assertEqual(await node_peer.cmd(op="streamNext",key="session-again"),{"done":True})
+                self.assertTrue(await node_peer.cmd(op="streamOpen",key="session-revoke",peer=python_peer.id,value={"count":3},endpoint=endpoint))
+                self.assertEqual((await node_peer.cmd(op="streamNext",key="session-revoke"))["value"],{"index":0})
+                python_peer.grant(node_peer.id,[])
+                self.assertEqual((await node_peer.cmd(op="streamNext",key="session-revoke"))["error"],"FORBIDDEN")
+                self.assertTrue(await node_peer.cmd(op="ping",peer=python_peer.id))
+                python_peer.grant(node_peer.id,["rpc.invoke:test.stream","rpc.invoke:test.echo"])
                 self.assertTrue(await node_peer.cmd(op="streamOpen",key="revoke",peer=python_peer.id,value={"count":3},endpoint=endpoint))
                 self.assertEqual((await node_peer.cmd(op="streamNext",key="revoke"))["value"],{"index":0})
                 python_peer.grant(node_peer.id,[])
@@ -600,6 +628,64 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(denied["error"],"FORBIDDEN")
             finally:
                 await asyncio.gather(python_peer.close(),node_peer.close())
+
+    async def test_session_stream_python_and_node_pairings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            first=await Mesh(Path(tmp)/"python-first").start()
+            second=await Mesh(Path(tmp)/"python-second").start()
+            async def generate(_peer,value):
+                for index in range(value["count"]): yield {"index":index}
+            second.register_rpc_stream("test.stream",generate)
+            try:
+                invitation=second.export_invitation()
+                first.pair(invitation,verified_fingerprint=invitation["cert_sha256"],grants=[])
+                invitation=first.export_invitation()
+                second.pair(invitation,verified_fingerprint=invitation["cert_sha256"],grants=["rpc.invoke:test.stream"])
+                await first.connect(second.id,endpoint=("127.0.0.1",second.port))
+                streams=[await first.invoke_stream(second.id,"test.stream",{"count":20}) for _ in range(4)]
+                with self.assertRaises(MeshError) as full:
+                    await first.invoke_stream(second.id,"test.stream",{"count":1})
+                self.assertEqual(full.exception.code,"BUSY")
+                self.assertEqual([await anext(stream) for stream in streams],[{"index":0}]*4)
+                await first.sessions[second.id].ping()
+                await asyncio.gather(*(stream.close() for stream in streams))
+                async with await first.invoke_stream(second.id,"test.stream",{"count":1}) as stream:
+                    self.assertEqual([item async for item in stream],[{"index":0}])
+                self.assertFalse(first.sessions[second.id].closed)
+                lost=await first.invoke_stream(second.id,"test.stream",{"count":20})
+                self.assertEqual(await anext(lost),{"index":0})
+                await first.disconnect(second.id)
+                with self.assertRaises(MeshError) as disconnected:
+                    await anext(lost)
+                self.assertEqual(disconnected.exception.code,"UNAVAILABLE")
+            finally:
+                await asyncio.gather(first.close(),second.close())
+            left=await Node().start(Path(tmp)/"node-left")
+            right=await Node().start(Path(tmp)/"node-right")
+            try:
+                self.assertTrue(await left.cmd(op="pair",invite=right.info["invite"],grants=[]))
+                self.assertTrue(await right.cmd(op="pair",invite=left.info["invite"],grants=["rpc.invoke:test.stream"]))
+                endpoint={"host":"127.0.0.1","port":right.port}
+                self.assertTrue(await left.cmd(op="connect",peer=right.id,endpoint=endpoint))
+                self.assertTrue(await left.cmd(op="streamOpen",key="a",peer=right.id,value={"count":3},endpoint=endpoint))
+                self.assertTrue(await left.cmd(op="streamOpen",key="b",peer=right.id,value={"count":2},endpoint=endpoint))
+                self.assertTrue(await left.cmd(op="streamOpen",key="c",peer=right.id,value={"count":2},endpoint=endpoint))
+                self.assertTrue(await left.cmd(op="streamOpen",key="d",peer=right.id,value={"count":2},endpoint=endpoint))
+                self.assertEqual((await left.cmd(op="streamOpen",key="overflow",peer=right.id,value={"count":1},endpoint=endpoint))["error"],"BUSY")
+                self.assertEqual((await left.cmd(op="streamNext",key="a"))["value"],{"index":0})
+                self.assertTrue(await left.cmd(op="ping",peer=right.id))
+                self.assertEqual((await left.cmd(op="streamNext",key="b"))["value"],{"index":0})
+                self.assertTrue(await left.cmd(op="streamClose",key="a"))
+                self.assertTrue(await left.cmd(op="streamClose",key="c"))
+                self.assertTrue(await left.cmd(op="streamClose",key="d"))
+                self.assertEqual((await left.cmd(op="streamNext",key="b"))["value"],{"index":1})
+                self.assertEqual(await left.cmd(op="streamNext",key="b"),{"done":True})
+                self.assertTrue(await left.cmd(op="streamOpen",key="lost",peer=right.id,value={"count":20},endpoint=endpoint))
+                self.assertEqual((await left.cmd(op="streamNext",key="lost"))["value"],{"index":0})
+                self.assertTrue(await left.cmd(op="disconnect",peer=right.id))
+                self.assertEqual((await left.cmd(op="streamNext",key="lost"))["error"],"UNAVAILABLE")
+            finally:
+                await asyncio.gather(left.close(),right.close())
 
     async def test_persistent_message_sessions(self):
         with tempfile.TemporaryDirectory() as tmp:
