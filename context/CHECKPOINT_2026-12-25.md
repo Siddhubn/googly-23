@@ -7,6 +7,10 @@ The branch is intentionally left unmerged at the user's request to stop at a
 checkpoint. The unrelated untracked `docs/.Rhistory` belongs to the user and
 must remain untouched.
 
+Resume update: the branch was subsequently hardened with status transition
+validation, a Python lease-expiry correction and two-way Python/Node journal
+exchange tests. See [owner journal verification](VERIFICATION_TASK_OWNER_2026-12-25.md).
+
 ## Completed and merged in this work period
 
 - PR #24: durable worker journal and renewable task leases.

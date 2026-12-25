@@ -75,10 +75,9 @@ merged through [PR #3](https://github.com/Siddhubn/googly-23/pull/3) at
   Workers now support an optional private durable journal with conservative
   restart recovery and status-renewed leases in both SDKs. See
   [task recovery evidence](VERIFICATION_TASK_RECOVERY_2026-12-24.md).
-  An owner-journal checkpoint is on `feature/task-owner-journal`; it records
-  completed results and fences uncertain attempts after restart. See
-  [checkpoint evidence](VERIFICATION_TASK_OWNER_CHECKPOINT_2026-12-25.md) and
-  the [resume checkpoint](CHECKPOINT_2026-12-25.md).
+  Optional owner journals record completed results and fence uncertain attempts
+  after restart. Cross-language journal exchange and status transition checks
+  passed locally. See [owner journal evidence](VERIFICATION_TASK_OWNER_2026-12-25.md).
 
 ## Verification
 See [baseline evidence](VERIFICATION_2026-12-23.md), [DNS-SD evidence](VERIFICATION_DNS_SD_2026-12-23.md) and [file manifest evidence](VERIFICATION_FILES_2026-12-23.md). Shared wire fixtures

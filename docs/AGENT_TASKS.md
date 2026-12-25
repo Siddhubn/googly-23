@@ -76,6 +76,10 @@ in-flight owner attempt found after restart becomes
 `FAILED/RECOVERY_UNCERTAIN` without automatic replay. The journal stores
 payloads and results, so protect its directory as sensitive local data. The
 default remains memory only. Version 1 worker journals migrate to version 2.
+Python and Node can load each other's version 2 owner journal. Use only one
+process per journal path. Status snapshots reject malformed progress and do
+not move backward from a terminal state. A Python worker also preserves a
+lease-expired state when its handler raises after cancellation.
 
 This slice still has one generation per task and no worker callbacks,
 reassignment, automatic retries, approval tokens or remote shell.

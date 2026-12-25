@@ -7,6 +7,7 @@ import stat
 import uuid
 import hashlib
 import json
+import math
 import os
 import time
 from pathlib import Path
@@ -183,6 +184,12 @@ class Tasks:
         if record is None: return
         if not isinstance(state,dict) or not isinstance(state.get("state"),str) or state["state"] not in _TERMINAL|{"ACCEPTED","RUNNING"}:
             raise MeshError("INVALID_FRAME")
+        if ("progress" in state and (type(state["progress"]) not in (int,float) or not math.isfinite(state["progress"]) or not 0<=state["progress"]<=1)) or ("error" in state and (not isinstance(state["error"],str) or len(state["error"])>128)) or ("result" in state and "error" in state):
+            raise MeshError("INVALID_FRAME")
+        if record["state"] in _TERMINAL:
+            return
+        if record["state"]=="RUNNING" and state["state"]=="ACCEPTED":
+            raise MeshError("INVALID_FRAME")
         for key in ("result","error","progress"):
             record.pop(key,None)
             if key in state: record[key]=state[key]
@@ -271,11 +278,11 @@ class Tasks:
         except asyncio.CancelledError:
             if record["state"]=="RUNNING": record["state"]="CANCELLED"
         except TimeoutError:
-            record["state"]="EXPIRED";record["error"]="TIMEOUT"
+            if record["state"]=="RUNNING": record["state"]="EXPIRED";record["error"]="TIMEOUT"
         except MeshError as exc:
-            record["state"]="FAILED";record["error"]=exc.code
+            if record["state"]=="RUNNING": record["state"]="FAILED";record["error"]=exc.code
         except Exception:
-            record["state"]="FAILED";record["error"]="INTERNAL"
+            if record["state"]=="RUNNING": record["state"]="FAILED";record["error"]="INTERNAL"
         finally:
             self._persist()
 

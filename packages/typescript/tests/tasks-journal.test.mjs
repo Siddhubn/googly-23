@@ -74,6 +74,9 @@ test('owner results and uncertain attempts survive journal restart',async()=>{
     assert.equal((await complete.wait()).state,'COMPLETED');
     const restored=new Tasks(fakeMesh(),path);
     assert.deepEqual(restored.ownerStatus(complete.ids.task_id).result,{text:'complete'});
+    assert.throws(()=>owner.updateOwner(complete.ids.task_id,{state:'RUNNING',progress:2}),e=>e.code==='INVALID_FRAME');
+    owner.updateOwner(complete.ids.task_id,{state:'RUNNING'});
+    assert.deepEqual(owner.ownerStatus(complete.ids.task_id).result,{text:'complete'});
     const pending=await owner.submit('worker','demo.echo',{text:'uncertain'});
     const recovered=new Tasks(fakeMesh(),path);
     assert.equal(recovered.ownerStatus(pending.ids.task_id).error,'RECOVERY_UNCERTAIN');

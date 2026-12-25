@@ -145,6 +145,11 @@ export class Tasks {
     const record=this.ownerRecords.get(taskId);
     if(!record)return;
     if(!state||![...terminal,"ACCEPTED","RUNNING"].includes(state.state))throw new MeshError("INVALID_FRAME");
+    if((state.progress!==undefined&&(!Number.isFinite(state.progress)||state.progress<0||state.progress>1))||
+      (state.error!==undefined&&(typeof state.error!=="string"||state.error.length>128))||
+      (state.result!==undefined&&state.error!==undefined))throw new MeshError("INVALID_FRAME");
+    if(terminal.has(record.state))return;
+    if(record.state==="RUNNING"&&state.state==="ACCEPTED")throw new MeshError("INVALID_FRAME");
     delete record.progress;delete record.result;delete record.error;
     if(state.progress!==undefined)record.progress=state.progress;
     if(state.result!==undefined)record.result=state.result;
