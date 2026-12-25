@@ -42,11 +42,13 @@ merged through [PR #3](https://github.com/Siddhubn/googly-23/pull/3) at
   Request handlers now enforce receiver deadlines and share an eight-handler
   admission cap with RPC. See [request evidence](VERIFICATION_REQUEST_DEADLINES_2026-12-23.md).
   An explicit authenticated session now carries repeated acknowledged
-  messages, request/reply, capability listing, concurrent JSON RPC and PING/PONG
+  messages, request/reply, capability listing, concurrent JSON RPC, exact-topic
+  events and PING/PONG
   over one TLS connection in both SDKs. Concurrent
   connects coalesce and explicit disconnect/reconnect is available. See
   [session evidence](VERIFICATION_SESSIONS_2026-12-24.md) and
-  [reconnect evidence](VERIFICATION_SESSION_RECONNECT_2026-12-24.md).
+  [reconnect evidence](VERIFICATION_SESSION_RECONNECT_2026-12-24.md), plus
+  [event session evidence](VERIFICATION_SESSION_EVENTS_2026-12-25.md).
 - MD-04 partial: exact-topic subscriptions and best-effort event delivery over
   mutual TLS in both SDKs. Four language pairings, denial and grant removal
   passed locally. Closing an idle subscription now sends UNSUBSCRIBE and waits
@@ -94,7 +96,7 @@ See [plain-language video evidence](VERIFICATION_PLAIN_LANGUAGE_VIDEO_2026-12-23
 
 ## Next actions
 1. Test DNS-SD on a physical private IPv4 LAN with two devices and across OS interfaces.
-2. Extend persistent sessions to streams, events and files; finish bounded handshake admission and reconnect lifecycle.
+2. Extend persistent sessions to streams and files; finish bounded handshake admission and reconnect lifecycle.
 3. Complete aggregate file quota hardening and event session lifecycle, with cross-language security tests.
 
 ## Public distribution
