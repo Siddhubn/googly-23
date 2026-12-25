@@ -342,3 +342,17 @@ closes the session; ending or cancelling one stream does not close other
 operations. The existing dedicated stream path remains for calls without an
 open session. This reuses the v1 wire contract, so no new frame type or
 extension is required. File transfer remains on a dedicated connection.
+
+## ADR-039: Nonrenewing worker snapshots for owner recovery
+
+A recovered owner retains `FAILED/RECOVERY_UNCERTAIN` until it explicitly
+queries the exact worker attempt through `googly-23.tasks.snapshot`. The new
+registered method enforces the usual authenticated RPC method grant and
+`tasks.status:<type>`, but unlike ordinary `status` it never extends a worker
+lease. A confirmed terminal response can replace the uncertain local record
+and is persisted before returning. A running or uncertain response leaves the
+owner record fenced. Unknown workers, missing grants and malformed responses
+do not trigger retries or state changes. This avoids renewing unsafe work
+merely to discover its state. It is a method-level extension of `tasks:1`,
+with no new wire frame; older peers may return `NOT_FOUND` and keep the owner
+uncertain. Durable callback replay and safe generation increments remain open.

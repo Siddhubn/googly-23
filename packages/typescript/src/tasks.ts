@@ -76,6 +76,7 @@ export class Tasks {
     mesh.registerRpc("googly-23.tasks.offer",(peer,value)=>this.offer(peer,value));
     mesh.registerRpc("googly-23.tasks.start",(peer,value)=>this.start(peer,value));
     mesh.registerRpc("googly-23.tasks.status",(peer,value)=>this.status(peer,value));
+    mesh.registerRpc("googly-23.tasks.snapshot",(peer,value)=>this.snapshot(peer,value));
     mesh.registerRpc("googly-23.tasks.cancel",(peer,value)=>this.cancel(peer,value));
     mesh.registerRpc("googly-23.tasks.complete",(peer,value)=>this.complete(peer,value));
     mesh.registerRpc("googly-23.tasks.heartbeat",(peer,value)=>this.heartbeat(peer,value));
@@ -145,6 +146,29 @@ export class Tasks {
     const record=this.ownerRecords.get(taskId);
     if(!record)throw new MeshError("NOT_FOUND");
     return structuredClone(record);
+  }
+  async reconcile(taskId:string,endpoint?:{host:string;port:number}):Promise<OwnerRecord>{
+    const record=this.ownerRecords.get(taskId);
+    if(!record)throw new MeshError("NOT_FOUND");
+    if(record.state!=="FAILED"||record.error!=="RECOVERY_UNCERTAIN")return structuredClone(record);
+    const ids={task_id:record.task_id,attempt_id:record.attempt_id,generation:record.generation};
+    const reply=await this.mesh.invoke(record.peer,"googly-23.tasks.snapshot",ids,endpoint);
+    if(!reply||typeof reply!=="object"||Array.isArray(reply))throw new MeshError("INVALID_FRAME");
+    const state=reply as Record<string,Json>;
+    if(Object.keys(state).some(k=>!["state","progress","result","error"].includes(k))||
+      typeof state.state!=="string"||![...terminal,"ACCEPTED","RUNNING"].includes(state.state)||
+      (state.progress!==undefined&&(typeof state.progress!=="number"||!Number.isFinite(state.progress)||state.progress<0||state.progress>1))||
+      (state.error!==undefined&&(typeof state.error!=="string"||state.error.length>128))||
+      (state.result!==undefined&&state.error!==undefined))throw new MeshError("INVALID_FRAME");
+    if(!terminal.has(state.state)||state.error==="RECOVERY_UNCERTAIN")return structuredClone(record);
+    const confirmed={...record,state:state.state,updated:Date.now()};
+    delete confirmed.result;delete confirmed.error;delete confirmed.progress;
+    if(state.result!==undefined)confirmed.result=state.result;
+    if(state.error!==undefined)confirmed.error=state.error;
+    if(state.progress!==undefined)confirmed.progress=state.progress;
+    this.ownerRecords.set(taskId,confirmed);
+    try{this.persist();}catch(error){this.ownerRecords.set(taskId,record);throw error;}
+    return structuredClone(confirmed);
   }
   updateOwner(taskId:string,state:{state:string;progress?:number;result?:Json;error?:string}){
     const record=this.ownerRecords.get(taskId);
@@ -301,6 +325,11 @@ export class Tasks {
     if(!value||typeof value!=="object"||Array.isArray(value)||Object.keys(value).sort().join(",")!=="attempt_id,generation,task_id")throw new MeshError("INVALID_ARGUMENT");
     const r=this.getRecord(peer,value,"status");
     if(r.state==="RUNNING"&&Date.now()<r.leaseExpires)r.leaseExpires=Math.min(r.expires,Date.now()+r.lease_ms);
+    return {state:r.state,progress:r.progress,...(r.result!==undefined?{result:r.result}:{}),...(r.error?{error:r.error}:{})};
+  }
+  private async snapshot(peer:string,value:Json):Promise<Json>{
+    if(!value||typeof value!=="object"||Array.isArray(value)||Object.keys(value).sort().join(",")!=="attempt_id,generation,task_id")throw new MeshError("INVALID_ARGUMENT");
+    const r=this.getRecord(peer,value,"status");
     return {state:r.state,progress:r.progress,...(r.result!==undefined?{result:r.result}:{}),...(r.error?{error:r.error}:{})};
   }
   private async cancel(peer:string,value:Json):Promise<Json>{

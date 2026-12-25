@@ -29,6 +29,60 @@ SCHEMA={"type":"object","properties":{"text":{"type":"string"}},"required":["tex
 
 
 class JournalTests(unittest.IsolatedAsyncioTestCase):
+    async def test_owner_reconciles_confirmed_result_after_both_journals_restart(self):
+        with tempfile.TemporaryDirectory() as root:
+            worker_path=Path(root)/"worker.json";owner_path=Path(root)/"owner.json"
+            worker_mesh=FakeMesh();worker=Tasks(worker_mesh,journal_path=worker_path)
+            calls=[]
+            async def echo(payload, _ctx):
+                calls.append(1)
+                return payload
+            worker.register_worker("demo.echo",echo,SCHEMA,SCHEMA)
+            owner_mesh=FakeMesh();owner_mesh.remote=worker_mesh
+            owner=Tasks(owner_mesh,journal_path=owner_path)
+            handle=await owner.submit("worker","demo.echo",{"text":"recovered"})
+            await worker.records[handle.ids["task_id"]]["running"]
+            worker_mesh=FakeMesh();restored_worker=Tasks(worker_mesh,journal_path=worker_path)
+            restored_mesh=FakeMesh();restored_mesh.remote=worker_mesh
+            restored=Tasks(restored_mesh,journal_path=owner_path)
+            task_id=handle.ids["task_id"]
+            self.assertEqual(restored.owner_status(task_id)["error"],"RECOVERY_UNCERTAIN")
+            worker_mesh.denied.add("tasks.status:demo.echo")
+            with self.assertRaises(MeshError) as denied:
+                await restored.reconcile(task_id)
+            self.assertEqual(denied.exception.code,"FORBIDDEN")
+            worker_mesh.denied.clear()
+            snapshot=worker_mesh.handlers["googly-23.tasks.snapshot"]
+            async def malformed(_peer,_value): return {"state":"COMPLETED","progress":2}
+            worker_mesh.handlers["googly-23.tasks.snapshot"]=malformed
+            with self.assertRaises(MeshError) as invalid:
+                await restored.reconcile(task_id)
+            self.assertEqual(invalid.exception.code,"INVALID_FRAME")
+            self.assertEqual(restored.owner_status(task_id)["error"],"RECOVERY_UNCERTAIN")
+            worker_mesh.handlers["googly-23.tasks.snapshot"]=snapshot
+            self.assertEqual((await restored.reconcile(task_id))["result"],{"text":"recovered"})
+            self.assertEqual(len(calls),1)
+            restored_mesh.remote=None
+            self.assertEqual((await restored.reconcile(task_id))["state"],"COMPLETED")
+
+    async def test_reconcile_does_not_renew_running_worker(self):
+        with tempfile.TemporaryDirectory() as root:
+            worker_mesh=FakeMesh();worker=Tasks(worker_mesh)
+            async def slow(payload, _ctx):
+                await asyncio.sleep(.25)
+                return payload
+            worker.register_worker("demo.slow",slow,SCHEMA,SCHEMA)
+            owner_mesh=FakeMesh();owner_mesh.remote=worker_mesh
+            path=Path(root)/"owner.json";owner=Tasks(owner_mesh,journal_path=path)
+            handle=await owner.submit("worker","demo.slow",{"text":"unsafe"},deadline_ms=500,lease_ms=80)
+            recovered=Tasks(owner_mesh,journal_path=path)
+            task_id=handle.ids["task_id"]
+            before=worker.records[task_id]["lease_expires"]
+            self.assertEqual((await recovered.reconcile(task_id))["error"],"RECOVERY_UNCERTAIN")
+            self.assertEqual(worker.records[task_id]["lease_expires"],before)
+            await asyncio.sleep(.14)
+            self.assertEqual((await recovered.reconcile(task_id))["state"],"EXPIRED")
+
     async def test_cancel_ack_after_completion_preserves_owner_result(self):
         worker_mesh=FakeMesh();owner_mesh=FakeMesh();owner_mesh.remote=worker_mesh
         worker=Tasks(worker_mesh);owner=Tasks(owner_mesh)

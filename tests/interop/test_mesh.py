@@ -135,7 +135,7 @@ class Interop(unittest.IsolatedAsyncioTestCase):
         grants=["rpc.invoke:googly-23.agents.list","rpc.invoke:googly-23.tasks.offer",
                 "rpc.invoke:googly-23.tasks.start","rpc.invoke:googly-23.tasks.status",
                 "rpc.invoke:googly-23.tasks.cancel","rpc.invoke:googly-23.tasks.complete",
-                "rpc.invoke:googly-23.tasks.heartbeat"]
+                "rpc.invoke:googly-23.tasks.heartbeat","rpc.invoke:googly-23.tasks.snapshot"]
         for kind in ("demo.echo","demo.slow"):
             grants.extend(["agents.delegate:"+kind,"tasks.submit:"+kind,"tasks.status:"+kind,"tasks.cancel:"+kind,"tasks.callback:"+kind])
         schema={"type":"object","properties":{"text":{"type":"string","maxLength":1024}},
@@ -171,6 +171,7 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                     await asyncio.sleep(.01)
                 self.assertEqual(snapshot["result"],{"text":"from Python"})
                 self.assertEqual((await handle.wait())["result"],{"text":"from Python"})
+                self.assertEqual((await python_peer.invoke(node_peer.id,"googly-23.tasks.snapshot",handle.ids,endpoint=endpoint))["result"],{"text":"from Python"})
                 conflict_offer={**handle.ids,"type":task_type,"payload":{"text":"changed"},
                                 "deadline_ms":10000,"lease_ms":10000,"idempotency_key":handle.ids["task_id"],
                                 "agent_id":"echo-agent"}
@@ -185,6 +186,8 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                     await asyncio.sleep(.01)
                 self.assertEqual(snapshot["result"],{"text":"from Node"})
                 self.assertEqual((await node_peer.cmd(op="taskWait",key="task"))["result"],{"text":"from Node"})
+                node_ids=await node_peer.cmd(op="taskIds",key="task")
+                self.assertEqual((await node_peer.cmd(op="invoke",peer=python_peer.id,method="googly-23.tasks.snapshot",value=node_ids,endpoint=node_endpoint))["result"],{"text":"from Node"})
                 long_python=await tasks.submit(node_peer.id,"demo.slow",{"text":"renewed Node"},endpoint=endpoint,
                                                deadline_ms=3000,lease_ms=500,agent_id="echo-agent")
                 await asyncio.sleep(.8)

@@ -118,7 +118,9 @@ Terminal callbacks are optional and best effort. They require reverse
 connectivity and explicit grants on the owner. Progress heartbeats can renew
 short worker leases only while reverse connectivity and grants remain valid;
 they do not replace owner polling when unavailable. There is no durable
-callback retry queue, reconnect replay or owner-worker reconciliation yet.
+callback retry queue or reconnect replay. An owner can explicitly reconcile a
+confirmed terminal worker outcome after restart through a nonrenewing status
+snapshot, but there is no automatic reconciliation or reassignment.
 Cancel acknowledgement does not prove that work stopped; the owner makes a
 best-effort status check after the acknowledgement. If that check fails, the
 local snapshot remains at its prior state until a later callback or poll.

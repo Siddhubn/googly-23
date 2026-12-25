@@ -101,6 +101,7 @@ class Tasks:
         mesh.register_rpc("googly-23.tasks.offer",self._offer)
         mesh.register_rpc("googly-23.tasks.start",self._start)
         mesh.register_rpc("googly-23.tasks.status",self._status)
+        mesh.register_rpc("googly-23.tasks.snapshot",self._snapshot)
         mesh.register_rpc("googly-23.tasks.cancel",self._cancel)
         mesh.register_rpc("googly-23.tasks.complete",self._complete)
         mesh.register_rpc("googly-23.tasks.heartbeat",self._heartbeat)
@@ -182,6 +183,32 @@ class Tasks:
         record=self.owner_records.get(task_id)
         if not record: raise MeshError("NOT_FOUND")
         return dict(record)
+
+    async def reconcile(self,task_id,*,endpoint=None):
+        """Recover a confirmed terminal outcome without renewing or replaying work."""
+        record=self.owner_records.get(task_id)
+        if record is None: raise MeshError("NOT_FOUND")
+        if record["state"]!="FAILED" or record.get("error")!="RECOVERY_UNCERTAIN":
+            return dict(record)
+        ids={key:record[key] for key in ("task_id","attempt_id","generation")}
+        state=await self.mesh.invoke(record["peer"],"googly-23.tasks.snapshot",ids,endpoint=endpoint)
+        if (not isinstance(state,dict) or set(state)-{"state","progress","result","error"} or
+                not isinstance(state.get("state"),str) or state["state"] not in _TERMINAL|{"ACCEPTED","RUNNING"} or
+                ("progress" in state and (type(state["progress"]) not in (int,float) or not math.isfinite(state["progress"]) or not 0<=state["progress"]<=1)) or
+                ("error" in state and (not isinstance(state["error"],str) or len(state["error"])>128)) or
+                ("result" in state and "error" in state)):
+            raise MeshError("INVALID_FRAME")
+        if state["state"] not in _TERMINAL or state.get("error")=="RECOVERY_UNCERTAIN":
+            return dict(record)
+        confirmed={k:v for k,v in record.items() if k not in {"state","result","error","progress"}}
+        confirmed.update(state)
+        confirmed["updated"]=int(time.time()*1000)
+        self.owner_records[task_id]=confirmed
+        try: self._persist()
+        except Exception:
+            self.owner_records[task_id]=record
+            raise
+        return dict(confirmed)
 
     def _owner_update(self,task_id,state):
         record=self.owner_records.get(task_id)
@@ -377,6 +404,14 @@ class Tasks:
         record=self._record(peer,value,"status")
         if record["state"]=="RUNNING" and asyncio.get_running_loop().time()<record["lease_expires"]:
             record["lease_expires"]=min(record["expires"],asyncio.get_running_loop().time()+record["lease_ms"]/1000)
+        result={"state":record["state"],"progress":record["progress"]}
+        for key in ("result","error"):
+            if key in record: result[key]=record[key]
+        return result
+
+    async def _snapshot(self,peer,value):
+        if not isinstance(value,dict) or set(value)!={"task_id","attempt_id","generation"}: raise MeshError("INVALID_ARGUMENT")
+        record=self._record(peer,value,"status")
         result={"state":record["state"],"progress":record["progress"]}
         for key in ("result","error"):
             if key in record: result[key]=record[key]
