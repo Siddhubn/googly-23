@@ -1,6 +1,6 @@
 # Persistent development status
 
-Updated 2026-12-24 UTC. Source includes a persistent message session slice. Python and Node development alphas are publicly distributed and predate current source.
+Updated 2026-12-25 UTC. Source includes a concurrent RPC session slice. Python and Node development alphas are publicly distributed and predate current source.
 
 ## Current phase
 P0 foundation and P1 messaging slice in progress.
@@ -21,7 +21,7 @@ merged through [PR #3](https://github.com/Siddhubn/googly-23/pull/3) at
   Python and Node CLIs expose block and untrust. See [blocking evidence](VERIFICATION_BLOCKING_2026-12-23.md).
 - MD-02 partial: opt-in IPv4 DNS-SD announcement/lookup, private-source validation, bounded peer cache, TTL and trusted-only filtering. Node `Mesh` now starts discovery in LAN mode, exposes `discover()` and caches candidate endpoints; its CLI `discover` command runs. Real LAN verification pending. See [Node lifecycle evidence](VERIFICATION_NODE_DISCOVERY_2026-12-23.md).
 - MD-02 private-interface validation: a Linux non-loopback container bridge carried mutual TLS messages in both language directions and DNS-SD hints in both directions after fixing strict query handling. This is not a physical two-device LAN or alternate-platform result. See [private interface evidence](VERIFICATION_PRIVATE_INTERFACE_2026-12-24.md).
-- MD-05 partial: registered RPC and capability listing with per-method grants. Receivers enforce RPC deadlines and an eight-handler admission cap in both SDKs. JSON streaming RPC now has pull-driven frame credits, cancellation and per-chunk grant checks in both SDKs. Schema validation, binary streaming and multiplexed sessions remain pending. See [RPC deadline evidence](VERIFICATION_RPC_DEADLINES_2026-12-23.md) and [stream evidence](VERIFICATION_STREAMING_RPC_2026-12-24.md).
+- MD-05 partial: registered RPC and capability listing with per-method grants. Receivers enforce RPC deadlines and an eight-handler admission cap in both SDKs. JSON streaming RPC now has pull-driven frame credits, cancellation and per-chunk grant checks in both SDKs. Concurrent JSON RPC is also available on persistent sessions. Schema validation, binary streaming and stream multiplexing remain pending. See [RPC deadline evidence](VERIFICATION_RPC_DEADLINES_2026-12-23.md), [stream evidence](VERIFICATION_STREAMING_RPC_2026-12-24.md) and [session RPC evidence](VERIFICATION_SESSION_RPC_2026-12-25.md).
 - MD-07 partial: authenticated standalone capability advertisement, prefix filtering, availability and bounded metadata/list size in both SDKs. Four language pairings passed locally. See [capability evidence](VERIFICATION_CAPABILITIES_2026-12-23.md).
 - MD-06 partial: deterministic bounded manifests and Linux receiver-approved,
   grant-gated directory transfer with verified staging, same-owner restart
@@ -41,8 +41,9 @@ merged through [PR #3](https://github.com/Siddhubn/googly-23/pull/3) at
   and [iterator evidence](VERIFICATION_MESSAGE_ITERATORS_2026-12-23.md).
   Request handlers now enforce receiver deadlines and share an eight-handler
   admission cap with RPC. See [request evidence](VERIFICATION_REQUEST_DEADLINES_2026-12-23.md).
-  An explicit authenticated message session now carries repeated acknowledged
-  messages and PING/PONG over one TLS connection in both SDKs. Concurrent
+  An explicit authenticated session now carries repeated acknowledged
+  messages, request/reply, capability listing, concurrent JSON RPC and PING/PONG
+  over one TLS connection in both SDKs. Concurrent
   connects coalesce and explicit disconnect/reconnect is available. See
   [session evidence](VERIFICATION_SESSIONS_2026-12-24.md) and
   [reconnect evidence](VERIFICATION_SESSION_RECONNECT_2026-12-24.md).
@@ -91,7 +92,7 @@ See [plain-language video evidence](VERIFICATION_PLAIN_LANGUAGE_VIDEO_2026-12-23
 
 ## Next actions
 1. Test DNS-SD on a physical private IPv4 LAN with two devices and across OS interfaces.
-2. Extend persistent sessions to all operations, bounded handshake admission and reconnect lifecycle.
+2. Extend persistent sessions to streams, events and files; finish bounded handshake admission and reconnect lifecycle.
 3. Complete aggregate file quota hardening and event session lifecycle, with cross-language security tests.
 
 ## Public distribution

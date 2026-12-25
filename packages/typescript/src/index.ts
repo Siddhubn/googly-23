@@ -122,34 +122,56 @@ export class EventSubscription implements AsyncIterableIterator<{peer:string;top
 }
 export class MessageSession {
   private tail:Promise<void>=Promise.resolve();
+  private pending=new Map<string,{resolve:(reply:Frame)=>void;reject:(error:Error)=>void}>();
+  private queued=0;
   private closed=false;
   private heartbeat:ReturnType<typeof setInterval>;
   constructor(private mesh:Mesh,public peer:string,private socket:tls.TLSSocket,private reader:Reader){
     this.heartbeat=setInterval(()=>{void this.ping().catch(()=>this.abort());},15000);
     this.heartbeat.unref();
     socket.once("close",()=>this.abort());
+    void this.readReplies();
   }
   get isClosed(){return this.closed;}
+  private async readReplies(){
+    try{
+      while(!this.closed){
+        const reply=await this.reader.read();
+        const pending=reply.reply_to?this.pending.get(reply.reply_to):undefined;
+        if(!pending)throw new MeshError("INVALID_FRAME");
+        this.pending.delete(reply.reply_to!);pending.resolve(reply);
+      }
+    }catch{this.abort();}
+  }
   private async roundtrip(request:Frame,expected:string,timeoutMs:number):Promise<Frame>{
+    if(this.closed||this.socket.destroyed||!this.mesh.allowedPeer(this.peer))throw new MeshError("UNAVAILABLE");
+    if(this.queued>=32)throw new MeshError("BUSY",true);
+    this.queued++;
+    const started=Date.now();
     let release!:()=>void;
     const previous=this.tail;
     this.tail=new Promise<void>(resolve=>{release=resolve;});
-    await previous;
     let timer:ReturnType<typeof setTimeout>|undefined;
+    let response:Promise<Frame>;
     try {
-      if(this.closed || this.socket.destroyed || !this.mesh.allowedPeer(this.peer))throw new MeshError("UNAVAILABLE");
-      const response=await Promise.race([
-        (async()=>{await write(this.socket,request);return this.reader.read();})(),
-        new Promise<never>((_resolve,reject)=>{timer=setTimeout(()=>reject(new MeshError("TIMEOUT")),timeoutMs);})
+      await previous;
+      if(this.closed)throw new MeshError("UNAVAILABLE");
+      if(Date.now()-started>=timeoutMs)throw new MeshError("TIMEOUT");
+      response=new Promise<Frame>((resolve,reject)=>this.pending.set(request.id,{resolve,reject}));
+      void response.catch(()=>{});
+      await write(this.socket,request);
+      release();
+      const reply=await Promise.race([
+        response,
+        new Promise<never>((_resolve,reject)=>{timer=setTimeout(()=>reject(new MeshError("TIMEOUT")),Math.max(1,timeoutMs-(Date.now()-started)));})
       ]);
-      if(response.reply_to!==request.id)throw new MeshError("INVALID_FRAME");
-      if(response.type==="ERROR")throw remoteError(response);
-      if(response.type!==expected)throw new MeshError("INVALID_FRAME");
-      return response;
+      if(reply.type==="ERROR")throw remoteError(reply);
+      if(reply.type!==expected)throw new MeshError("INVALID_FRAME");
+      return reply;
     } catch(error){
       if(!(error instanceof MeshError && ["FORBIDDEN","BUSY"].includes(error.code)))this.abort();
       throw error;
-    } finally {if(timer)clearTimeout(timer);release();}
+    } finally {if(timer)clearTimeout(timer);this.pending.delete(request.id);this.queued--;release();}
   }
   async ping(timeoutMs=10000){
     const nonce=randomUUID();
@@ -166,10 +188,24 @@ export class MessageSession {
     }
     return response.body as {status:"accepted"|"duplicate"};
   }
+  async invoke(method:string,params:Json,timeoutMs=10000):Promise<Json>{
+    const reply=await this.roundtrip(frame("RPC_REQUEST",{method,params,timeout_ms:timeoutMs,streaming:false}),"RPC_RESULT",timeoutMs);
+    if(Object.keys(reply.body).join(",")!=="value"){this.abort();throw new MeshError("INVALID_FRAME");}
+    return reply.body.value;
+  }
+  async request(value:Json|Uint8Array,timeoutMs=10000){
+    const reply=await this.roundtrip(frame("REQUEST",{...payload(value),timeout_ms:timeoutMs}),"RESPONSE",timeoutMs);
+    return unpack(reply.body);
+  }
+  capabilities(filter?:string,timeoutMs=10000){
+    return this.roundtrip(frame("CAP_LIST",filter===undefined?{}:{filter}),"CAP_RESULT",timeoutMs);
+  }
   abort(){
     if(this.closed)return;
     this.closed=true;clearInterval(this.heartbeat);
     this.mesh.forgetSession(this.peer,this);
+    for(const pending of this.pending.values())pending.reject(new MeshError("UNAVAILABLE"));
+    this.pending.clear();
     this.socket.destroy();
   }
   async close(){
@@ -443,6 +479,7 @@ export class Mesh {
     this.inboundSessions.set(peer,s);
     s.setTimeout(45000,()=>s.destroy());
     let current=first;
+    const seen=new Set<string>();
     try {
       for(;;){
         if(!this.allowedPeer(peer))return;
@@ -452,6 +489,67 @@ export class Mesh {
           await write(s,frame("PONG",{nonce:b.nonce},{reply_to:current.id}));
         } else if(current.type==="MESSAGE"){
           if(!await this.receiveMessage(peer,current,s))return;
+        } else if(current.type==="RPC_REQUEST"){
+          if(seen.has(current.id))throw new MeshError("INVALID_FRAME");
+          seen.add(current.id);
+          if(seen.size>4096)seen.delete(seen.values().next().value!);
+          const body=current.body,request=current;
+          if(Object.keys(body).sort().join(",")!=="method,params,streaming,timeout_ms"||
+            typeof body.method!=="string"||body.streaming!==false||!Number.isSafeInteger(body.timeout_ms)||body.timeout_ms<1||body.timeout_ms>120000||
+            current.reply_to||current.stream||current.seq!==undefined)throw new MeshError("INVALID_FRAME");
+          if(!this.allowed(peer,"rpc.invoke:"+body.method)){
+            await write(s,frame("ERROR",{code:"FORBIDDEN",message:"Operation denied",retryable:false},{reply_to:request.id}));
+          }else{
+            const handler=this.rpcHandlers.get(body.method);
+            if(!handler)await write(s,frame("ERROR",{code:"NOT_FOUND",message:"Capability unavailable",retryable:false},{reply_to:request.id}));
+            else if(this.activeHandlers>=8)await write(s,frame("ERROR",{code:"BUSY",message:"Handler limit",retryable:true},{reply_to:request.id}));
+            else{
+              this.activeHandlers++;
+              const controller=new AbortController();
+              const onClose=()=>controller.abort();s.once("close",onClose);
+              const running=Promise.resolve().then(()=>handler(peer,body.params,{requestId:request.id,signal:controller.signal}));
+              void running.then(()=>{this.activeHandlers--;},()=>{this.activeHandlers--;});
+              void (async()=>{
+                let timer:ReturnType<typeof setTimeout>|undefined;
+                try{
+                  const result=await Promise.race([running,new Promise<never>((_resolve,reject)=>{
+                    timer=setTimeout(()=>{controller.abort();reject(new MeshError("TIMEOUT"));},body.timeout_ms);
+                  })]);
+                  if(!s.destroyed)await write(s,frame("RPC_RESULT",{value:result},{reply_to:request.id}));
+                }catch(error){
+                  if(!s.destroyed)await write(s,frame("ERROR",{code:error instanceof MeshError?error.code:"INTERNAL",message:"Operation failed",retryable:error instanceof MeshError?error.retryable:false},{reply_to:request.id}));
+                }finally{if(timer)clearTimeout(timer);s.off("close",onClose);}
+              })().catch(()=>s.destroy());
+            }
+          }
+        } else if(current.type==="CAP_LIST"){
+          if(Object.keys(b).some(k=>k!=="filter")||b.filter!==undefined&&(typeof b.filter!=="string"||b.filter.length>128)||
+            current.reply_to||current.stream||current.seq!==undefined)throw new MeshError("INVALID_FRAME");
+          if(!this.allowed(peer,"capability.list"))await write(s,frame("ERROR",{code:"FORBIDDEN",message:"Operation denied",retryable:false},{reply_to:current.id}));
+          else await write(s,frame("CAP_RESULT",{items:[...this.capabilityMap.values()].filter(c=>c.name.startsWith(b.filter??""))},{reply_to:current.id}));
+        } else if(current.type==="REQUEST"){
+          if(Object.keys(b).sort().join(",")!=="data,kind,timeout_ms"||!Number.isSafeInteger(b.timeout_ms)||b.timeout_ms<1||b.timeout_ms>120000||
+            current.reply_to||current.stream||current.seq!==undefined)throw new MeshError("INVALID_FRAME");
+          const value=unpack(b),request=current;
+          if(!this.allowed(peer,"message.request"))await write(s,frame("ERROR",{code:"FORBIDDEN",message:"Operation denied",retryable:false},{reply_to:request.id}));
+          else if(!this.handler)await write(s,frame("ERROR",{code:"NOT_FOUND",message:"No request handler",retryable:false},{reply_to:request.id}));
+          else if(this.activeHandlers>=8)await write(s,frame("ERROR",{code:"BUSY",message:"Handler limit",retryable:true},{reply_to:request.id}));
+          else{
+            this.activeHandlers++;
+            const controller=new AbortController(),onClose=()=>controller.abort();s.once("close",onClose);
+            const running=Promise.resolve().then(()=>this.handler!(peer,value,{requestId:request.id,signal:controller.signal}));
+            void running.then(()=>{this.activeHandlers--;},()=>{this.activeHandlers--;});
+            void (async()=>{
+              let timer:ReturnType<typeof setTimeout>|undefined;
+              try{
+                const result=await Promise.race([running,new Promise<never>((_resolve,reject)=>{
+                  timer=setTimeout(()=>{controller.abort();reject(new MeshError("TIMEOUT"));},b.timeout_ms);
+                })]);
+                if(!s.destroyed)await write(s,frame("RESPONSE",payload(result),{reply_to:request.id}));
+              }catch(error){if(!s.destroyed)await write(s,frame("ERROR",{code:error instanceof MeshError?error.code:"INTERNAL",message:"Operation failed",retryable:false},{reply_to:request.id}));}
+              finally{if(timer)clearTimeout(timer);s.off("close",onClose);}
+            })().catch(()=>s.destroy());
+          }
         } else if(current.type==="CLOSE"){
           if(Object.keys(b).join(",")!=="reason" || typeof b.reason!=="string" || b.reason.length>128)throw new MeshError("INVALID_FRAME");
           return;
@@ -710,12 +808,15 @@ export class Mesh {
   }
   async capabilities(peer:string,endpoint?:{host:string;port:number},filter?:string,timeoutMs=10000){
     const f=frame("CAP_LIST",filter===undefined?{}:{filter});
-    const r=await this.exchange(peer,endpoint,f,timeoutMs);
+    const session=this.sessions.get(peer);
+    const r=session&&!session.isClosed?await session.capabilities(filter,timeoutMs):await this.exchange(peer,endpoint,f,timeoutMs);
     if(r?.type!=="CAP_RESULT"||Object.keys(r.body).join(",")!=="items"||!Array.isArray(r.body.items)||r.body.items.length>128)throw new MeshError("INVALID_FRAME");
     try {return r.body.items.map((item:Capability)=>validateCapability(item));}
     catch {throw new MeshError("INVALID_FRAME");}
   }
   async invoke(peer:string,method:string,params:Json,endpoint?:{host:string;port:number},timeoutMs=10000):Promise<Json>{
+    const session=this.sessions.get(peer);
+    if(session&&!session.isClosed)return session.invoke(method,params,timeoutMs);
     const f=frame("RPC_REQUEST",{method,params,timeout_ms:timeoutMs,streaming:false});
     const r=await this.exchange(peer,endpoint,f,timeoutMs);
     if(r?.type!=="RPC_RESULT"||Object.keys(r.body).join(",")!=="value")throw new MeshError("INVALID_FRAME");
@@ -882,6 +983,8 @@ export class Mesh {
     return outcomes;
   }
   async request(peer:string,value:Json|Uint8Array,endpoint:{host:string;port:number}|undefined=undefined,timeoutMs=10000){
+    const session=this.sessions.get(peer);
+    if(session&&!session.isClosed)return session.request(value,timeoutMs);
     const reply=await this.exchange(peer,endpoint,frame("REQUEST",{...payload(value),timeout_ms:timeoutMs}),timeoutMs);
     if(reply?.type!=="RESPONSE") throw new MeshError("INVALID_FRAME");
     return unpack(reply.body);

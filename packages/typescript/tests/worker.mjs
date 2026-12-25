@@ -76,6 +76,7 @@ for await (const line of readline.createInterface({input:process.stdin})) {
     else if(c.op==='capabilities') result=await mesh.capabilities(c.peer,c.endpoint,c.filter);
     else if(c.op==='advertise') {mesh.advertise(c.capability);result=true;}
     else if(c.op==='invoke') result=await mesh.invoke(c.peer,c.method,c.value,c.endpoint);
+    else if(c.op==='invokeMany') result=await Promise.all(c.items.map(item=>mesh.invoke(c.peer,item.method,item.value,c.endpoint)));
     else if(c.op==='streamOpen') {streams.set(c.key,await mesh.invokeStream(c.peer,'test.stream',c.value,c.endpoint));result=true;}
     else if(c.op==='streamNext') result=await streams.get(c.key).next();
     else if(c.op==='streamClose') {await streams.get(c.key).close();streams.delete(c.key);result=true;}
