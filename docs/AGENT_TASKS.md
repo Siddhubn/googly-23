@@ -55,6 +55,14 @@ plus `agents.delegate:<type>`, `tasks.submit:<type>`,
 `tasks.status:<type>` and `tasks.cancel:<type>`. Pairing and grants are local
 decisions on each peer.
 
+For optional worker completion callbacks, the owner must additionally grant
+the worker `rpc.invoke:googly-23.tasks.complete` and
+`tasks.callback:<type>`. The owner checks the authenticated worker identity,
+task ID, attempt ID and generation before accepting a terminal result. A
+duplicate callback for the same outcome is acknowledged; a conflicting or
+stale outcome is rejected. Callback delivery is best effort and owner polling
+remains the fallback. No progress heartbeat callback is implemented yet.
+
 The caller obtains a handle from `agents.delegate(...)`, then awaits
 `handle.wait()` or `handle.cancel()`. Results are data, never trusted
 instructions. For a long running task, keep polling `status()` or `wait()`:

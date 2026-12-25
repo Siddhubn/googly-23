@@ -78,6 +78,9 @@ merged through [PR #3](https://github.com/Siddhubn/googly-23/pull/3) at
   Optional owner journals record completed results and fence uncertain attempts
   after restart. Cross-language journal exchange and status transition checks
   passed locally. See [owner journal evidence](VERIFICATION_TASK_OWNER_2026-12-25.md).
+  Workers can now send an optional authenticated terminal callback to the
+  selected owner attempt, guarded by a task-scoped callback grant. See
+  [callback evidence](VERIFICATION_TASK_CALLBACK_2026-12-25.md).
 
 ## Verification
 See [baseline evidence](VERIFICATION_2026-12-23.md), [DNS-SD evidence](VERIFICATION_DNS_SD_2026-12-23.md) and [file manifest evidence](VERIFICATION_FILES_2026-12-23.md). Shared wire fixtures

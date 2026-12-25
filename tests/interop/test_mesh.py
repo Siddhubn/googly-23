@@ -134,9 +134,9 @@ class Interop(unittest.IsolatedAsyncioTestCase):
         task_type="demo.echo"
         grants=["rpc.invoke:googly-23.agents.list","rpc.invoke:googly-23.tasks.offer",
                 "rpc.invoke:googly-23.tasks.start","rpc.invoke:googly-23.tasks.status",
-                "rpc.invoke:googly-23.tasks.cancel"]
+                "rpc.invoke:googly-23.tasks.cancel","rpc.invoke:googly-23.tasks.complete"]
         for kind in ("demo.echo","demo.slow"):
-            grants.extend(["agents.delegate:"+kind,"tasks.submit:"+kind,"tasks.status:"+kind,"tasks.cancel:"+kind])
+            grants.extend(["agents.delegate:"+kind,"tasks.submit:"+kind,"tasks.status:"+kind,"tasks.cancel:"+kind,"tasks.callback:"+kind])
         schema={"type":"object","properties":{"text":{"type":"string","maxLength":1024}},
                 "required":["text"],"additionalProperties":False}
         with tempfile.TemporaryDirectory() as tmp:
@@ -158,9 +158,17 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                 invitation=node_peer.info["invite"]
                 python_peer.pair(invitation,verified_fingerprint=invitation["cert_sha256"],grants=grants)
                 await node_peer.cmd(op="pair",invite=python_peer.export_invitation(),grants=grants)
+                python_peer.endpoints[node_peer.id]=("127.0.0.1",node_peer.port)
                 endpoint=("127.0.0.1",node_peer.port)
+                node_endpoint={"host":"127.0.0.1","port":python_peer.port}
+                await node_peer.cmd(op="connect",peer=python_peer.id,endpoint=node_endpoint)
                 self.assertEqual((await agents.list(node_peer.id,endpoint=endpoint))[0]["agent_id"],"echo-agent")
                 handle=await agents.delegate(node_peer.id,task_type,{"text":"from Python"},endpoint=endpoint)
+                for _ in range(40):
+                    snapshot=tasks.owner_status(handle.ids["task_id"])
+                    if snapshot["state"]=="COMPLETED": break
+                    await asyncio.sleep(.01)
+                self.assertEqual(snapshot["result"],{"text":"from Python"})
                 self.assertEqual((await handle.wait())["result"],{"text":"from Python"})
                 conflict_offer={**handle.ids,"type":task_type,"payload":{"text":"changed"},
                                 "deadline_ms":10000,"lease_ms":10000,"idempotency_key":handle.ids["task_id"],
@@ -168,9 +176,13 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(MeshError) as conflict:
                     await python_peer.invoke(node_peer.id,"googly-23.tasks.offer",conflict_offer,endpoint=endpoint)
                 self.assertEqual(conflict.exception.code,"CONFLICT")
-                node_endpoint={"host":"127.0.0.1","port":python_peer.port}
                 self.assertEqual((await node_peer.cmd(op="agentList",peer=python_peer.id,endpoint=node_endpoint))[0]["agent_id"],"echo-agent")
                 self.assertTrue(await node_peer.cmd(op="delegate",key="task",peer=python_peer.id,payload={"text":"from Node"},endpoint=node_endpoint))
+                for _ in range(40):
+                    snapshot=await node_peer.cmd(op="taskSnapshot",key="task")
+                    if snapshot["state"]=="COMPLETED": break
+                    await asyncio.sleep(.01)
+                self.assertEqual(snapshot["result"],{"text":"from Node"})
                 self.assertEqual((await node_peer.cmd(op="taskWait",key="task"))["result"],{"text":"from Node"})
                 slow_handle=await agents.delegate(node_peer.id,"demo.slow",{"text":"cancelled"},endpoint=endpoint)
                 self.assertEqual((await slow_handle.cancel())["accepted"],True)

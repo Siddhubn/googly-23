@@ -112,6 +112,9 @@ retry/reassignment, checkpoint or human approval token. Node handlers must
 observe AbortSignal for prompt resource release; ignored cancellation can
 hold a handler slot and external effects cannot be rolled back. This is not
 complete distributed task or agent lifecycle conformance.
+Terminal callbacks are optional and best effort. They require reverse
+connectivity and explicit grants on the owner. No heartbeat/progress callback,
+retry queue, reconnect replay or owner-worker reconciliation exists yet.
 
 ## DNS-SD discovery slice
 

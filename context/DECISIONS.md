@@ -303,3 +303,14 @@ and cannot overwrite a terminal snapshot. Python and Node journals are
 interchangeable. This slice does not implement callback reconciliation,
 generation fencing beyond zero, operator-approved reassignment or exactly-once
 effects.
+
+## ADR-036: Authenticated optional task completion callback
+
+Workers persist a terminal task outcome before attempting a reverse RPC to
+`googly-23.tasks.complete`. The owner accepts only the selected peer, task ID,
+attempt ID and generation with `tasks.callback:<type>` and the RPC method
+grant. Identical callbacks are acknowledged idempotently; conflicting or
+stale outcomes are rejected. Delivery failure never restarts a handler or
+changes the worker's durable result. Owners can still poll status. Reverse
+connectivity and explicit grants are required, so callback delivery is not
+promised. Progress heartbeats and retry/reconciliation remain separate work.

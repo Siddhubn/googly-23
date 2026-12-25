@@ -100,6 +100,7 @@ class Tasks:
         mesh.register_rpc("googly-23.tasks.start",self._start)
         mesh.register_rpc("googly-23.tasks.status",self._status)
         mesh.register_rpc("googly-23.tasks.cancel",self._cancel)
+        mesh.register_rpc("googly-23.tasks.complete",self._complete)
 
     def _load_journal(self):
         try:
@@ -197,6 +198,25 @@ class Tasks:
         record["updated"]=int(time.time()*1000)
         self._persist()
 
+    async def _complete(self,peer,value):
+        """Accept an authenticated terminal result for the selected attempt."""
+        if not isinstance(value,dict) or set(value)-{"task_id","attempt_id","generation","state","progress","result","error"} or not {"task_id","attempt_id","generation","state"}<=set(value):
+            raise MeshError("INVALID_ARGUMENT")
+        record=self.owner_records.get(value["task_id"]) if isinstance(value["task_id"],str) else None
+        if (record is None or record["peer"]!=peer or record["attempt_id"]!=value["attempt_id"] or
+                type(value["generation"]) is not int or record["generation"]!=value["generation"]):
+            raise MeshError("NOT_FOUND")
+        if not self.mesh._allowed(peer,"tasks.callback:"+record["type"]):
+            raise MeshError("FORBIDDEN")
+        if value["state"] not in _TERMINAL:
+            raise MeshError("INVALID_ARGUMENT")
+        if record["state"] in _TERMINAL:
+            return {"accepted":record["state"]==value["state"] and record.get("result")==value.get("result") and record.get("error")==value.get("error")}
+        if record["state"] not in {"ACCEPTED","RUNNING"}:
+            raise MeshError("CONFLICT")
+        self._owner_update(value["task_id"],{k:v for k,v in value.items() if k in {"state","progress","result","error"}})
+        return {"accepted":True}
+
     def _record(self, peer, value, action):
         if not isinstance(value,dict) or not {"task_id","attempt_id","generation"} <= set(value):
             raise MeshError("INVALID_ARGUMENT")
@@ -285,6 +305,12 @@ class Tasks:
             if record["state"]=="RUNNING": record["state"]="FAILED";record["error"]="INTERNAL"
         finally:
             self._persist()
+            if record["state"] in _TERMINAL:
+                callback={k:record[k] for k in ("task_id","attempt_id","generation","state","progress","result","error") if k in record}
+                try:
+                    await self.mesh.invoke(record["owner"],"googly-23.tasks.complete",callback,timeout=2)
+                except Exception:
+                    pass  # owner polling remains available when callbacks cannot be delivered
 
     async def _watch_lease(self,record):
         while record["state"]=="RUNNING":

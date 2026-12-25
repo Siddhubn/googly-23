@@ -16,17 +16,45 @@ class FakeMesh:
     def __init__(self):
         self.handlers={}
         self.remote=None
+        self.caller="owner"
+        self.denied=set()
     def register_rpc(self, name, handler): self.handlers[name]=handler
     def advertise(self, card): pass
-    def _allowed(self, peer, grant): return True
-    async def invoke(self,peer,method,params,*,endpoint=None):
-        return await self.remote.handlers[method]("owner",params)
+    def _allowed(self, peer, grant): return grant not in self.denied
+    async def invoke(self,peer,method,params,*,endpoint=None,timeout=10):
+        return await self.remote.handlers[method](self.caller,params)
 
 
 SCHEMA={"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}
 
 
 class JournalTests(unittest.IsolatedAsyncioTestCase):
+    async def test_completion_callback_binds_worker_attempt_and_grant(self):
+        worker_mesh=FakeMesh();owner_mesh=FakeMesh()
+        worker_mesh.remote=owner_mesh;worker_mesh.caller="worker"
+        owner_mesh.remote=worker_mesh
+        worker=Tasks(worker_mesh);owner=Tasks(owner_mesh)
+        async def echo(payload, _ctx): return payload
+        worker.register_worker("demo.echo",echo,SCHEMA,SCHEMA)
+        handle=await owner.submit("worker","demo.echo",{"text":"callback"})
+        await worker.records[handle.ids["task_id"]]["running"]
+        self.assertEqual(owner.owner_status(handle.ids["task_id"])["result"],{"text":"callback"})
+        callback={**handle.ids,"state":"COMPLETED","result":{"text":"callback"},"progress":1}
+        self.assertEqual(await owner._complete("worker",callback),{"accepted":True})
+        self.assertEqual(await owner._complete("worker",{**callback,"result":{"text":"changed"}}),{"accepted":False})
+        with self.assertRaises(MeshError) as stale:
+            await owner._complete("worker",{**callback,"attempt_id":str(uuid.uuid4())})
+        self.assertEqual(stale.exception.code,"NOT_FOUND")
+        premature={**callback,"task_id":str(uuid.uuid4()),"attempt_id":str(uuid.uuid4())}
+        owner.owner_records[premature["task_id"]]={**premature,"peer":"worker","type":"demo.echo","state":"CREATED","updated":0}
+        with self.assertRaises(MeshError) as early:
+            await owner._complete("worker",premature)
+        self.assertEqual(early.exception.code,"CONFLICT")
+        owner_mesh.denied.add("tasks.callback:demo.echo")
+        with self.assertRaises(MeshError) as denied:
+            await owner._complete("worker",callback)
+        self.assertEqual(denied.exception.code,"FORBIDDEN")
+
     async def test_owner_journal_interchanges_with_node(self):
         root_dir=Path(__file__).resolve().parents[2]
         with tempfile.TemporaryDirectory() as root:

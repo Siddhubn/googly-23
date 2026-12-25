@@ -6,9 +6,31 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { Tasks } from '../dist/tasks.js';
 
-function fakeMesh(){return {handlers:new Map(),remote:null,registerRpc(name,handler){this.handlers.set(name,handler);},
-  advertise(){},allowed(){return true;},invoke(_peer,method,value){return this.remote.handlers.get(method)('owner',value);}};}
+function fakeMesh(){return {handlers:new Map(),remote:null,caller:'owner',denied:new Set(),registerRpc(name,handler){this.handlers.set(name,handler);},
+  advertise(){},allowed(_peer,grant){return !this.denied.has(grant);},invoke(_peer,method,value){return this.remote.handlers.get(method)(this.caller,value);}};}
 const schema={type:'object',properties:{text:{type:'string'}},required:['text']};
+
+test('completion callback binds worker, attempt and scoped grant',async()=>{
+  const workerMesh=fakeMesh(),ownerMesh=fakeMesh();
+  workerMesh.remote=ownerMesh;workerMesh.caller='worker';ownerMesh.remote=workerMesh;
+  const worker=new Tasks(workerMesh),owner=new Tasks(ownerMesh);
+  worker.registerWorker('demo.echo',async payload=>payload,schema,schema);
+  const handle=await owner.submit('worker','demo.echo',{text:'callback'});
+  const expires=Date.now()+2000;
+  while(owner.ownerStatus(handle.ids.task_id).state!=='COMPLETED'&&Date.now()<expires)
+    await new Promise(resolve=>setTimeout(resolve,5));
+  assert.deepEqual(owner.ownerStatus(handle.ids.task_id).result,{text:'callback'});
+  const callback={...handle.ids,state:'COMPLETED',result:{text:'callback'},progress:1};
+  const complete=ownerMesh.handlers.get('googly-23.tasks.complete');
+  assert.deepEqual(await complete('worker',callback),{accepted:true});
+  assert.deepEqual(await complete('worker',{...callback,result:{text:'changed'}}),{accepted:false});
+  await assert.rejects(complete('worker',{...callback,attempt_id:randomUUID()}),e=>e.code==='NOT_FOUND');
+  const premature={...callback,task_id:randomUUID(),attempt_id:randomUUID()};
+  owner.ownerRecords.set(premature.task_id,{...premature,peer:'worker',type:'demo.echo',state:'CREATED',updated:0});
+  await assert.rejects(complete('worker',premature),e=>e.code==='CONFLICT');
+  ownerMesh.denied.add('tasks.callback:demo.echo');
+  await assert.rejects(complete('worker',callback),e=>e.code==='FORBIDDEN');
+});
 
 test('durable task result, idempotency and uncertain recovery',async()=>{
   const root=mkdtempSync(join(tmpdir(),'googly23-tasks-'));
