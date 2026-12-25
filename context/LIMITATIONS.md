@@ -105,8 +105,9 @@ Agent cards delegate to this task module and have no automatic model or shell
 authority. An optional worker journal preserves terminal outcomes and
 idempotency keys; accepted/running tasks recover as uncertain failures and are
 never automatically replayed. Status polling renews a bounded worker lease.
-The default memory mode loses state on restart. There is no durable owner
-journal, callback reconciliation, generation increment, automatic
+The owner journal now preserves completed outcomes and marks in-flight
+attempts uncertain after restart. The default memory mode loses state on
+restart. There is no callback reconciliation, generation increment, automatic
 retry/reassignment, checkpoint or human approval token. Node handlers must
 observe AbortSignal for prompt resource release; ignored cancellation can
 hold a handler slot and external effects cannot be rolled back. This is not

@@ -11,15 +11,36 @@ from googly_23.mesh import MeshError
 
 
 class FakeMesh:
-    def register_rpc(self, name, handler): pass
+    def __init__(self):
+        self.handlers={}
+        self.remote=None
+    def register_rpc(self, name, handler): self.handlers[name]=handler
     def advertise(self, card): pass
     def _allowed(self, peer, grant): return True
+    async def invoke(self,peer,method,params,*,endpoint=None):
+        return await self.remote.handlers[method]("owner",params)
 
 
 SCHEMA={"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}
 
 
 class JournalTests(unittest.IsolatedAsyncioTestCase):
+    async def test_owner_result_and_uncertain_restart_are_durable(self):
+        with tempfile.TemporaryDirectory() as root:
+            worker_mesh=FakeMesh();worker=Tasks(worker_mesh)
+            async def echo(payload, _ctx): return payload
+            worker.register_worker("demo.echo",echo,SCHEMA,SCHEMA)
+            owner_mesh=FakeMesh();owner_mesh.remote=worker_mesh
+            path=Path(root)/"owner.json"
+            owner=Tasks(owner_mesh,journal_path=path)
+            handle=await owner.submit("worker","demo.echo",{"text":"complete"})
+            self.assertEqual((await handle.wait())["state"],"COMPLETED")
+            restored=Tasks(FakeMesh(),journal_path=path)
+            self.assertEqual(restored.owner_status(handle.ids["task_id"])["result"],{"text":"complete"})
+            pending=await owner.submit("worker","demo.echo",{"text":"uncertain"})
+            recovered=Tasks(FakeMesh(),journal_path=path)
+            self.assertEqual(recovered.owner_status(pending.ids["task_id"])["error"],"RECOVERY_UNCERTAIN")
+
     async def test_lease_loss_fences_result_and_status_renews(self):
         with tempfile.TemporaryDirectory() as root:
             tasks=Tasks(FakeMesh(),journal_path=Path(root)/"tasks.json")
