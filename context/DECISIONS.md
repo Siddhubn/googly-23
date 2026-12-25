@@ -267,3 +267,14 @@ method grant are both required. Requests cap text count and bytes; responses
 require one finite, equal-width vector per input, a matching model ID and a
 bounded frame. Discovery exposes embedding models only to peers with the
 provider grant. No vector database or automatic model routing is implied.
+
+## ADR-033: Bounded event queues on persistent sessions
+
+Exact-topic SUBSCRIBE, EVENT and UNSUBSCRIBE now share an authenticated
+persistent session when one exists. The publisher retains the existing
+per-topic grant and subscriber cap; the caller still checks event receive
+grants on each frame. Each local subscription has a 32-event queue. An
+unexpected, malformed or overflowing event closes the session rather than
+allowing unbounded buffering or silently promising delivery. Session closure
+ends all subscriptions; resubscription after reconnect remains explicit.
+Standalone subscriptions continue working without a session.

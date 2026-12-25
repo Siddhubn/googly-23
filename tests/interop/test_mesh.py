@@ -634,6 +634,38 @@ class Interop(unittest.IsolatedAsyncioTestCase):
             finally:
                 await asyncio.gather(python_peer.close(),node_peer.close())
 
+    async def test_session_events_cross_language(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            python_peer=await Mesh(Path(tmp)/"python").start()
+            node_peer=await Node().start(Path(tmp)/"node")
+            try:
+                grants=["event.subscribe:orders.created","event.receive:orders.created","rpc.invoke:test.echo"]
+                invitation=node_peer.info["invite"]
+                python_peer.pair(invitation,verified_fingerprint=invitation["cert_sha256"],grants=grants)
+                await node_peer.cmd(op="pair",invite=python_peer.export_invitation(),grants=grants)
+                endpoint=("127.0.0.1",node_peer.port)
+                node_endpoint={"host":"127.0.0.1","port":python_peer.port}
+                await python_peer.connect(node_peer.id,endpoint=endpoint)
+                async with await python_peer.subscribe(node_peer.id,"orders.created") as subscription:
+                    self.assertEqual(await node_peer.cmd(op="sessionCount"),1)
+                    self.assertTrue((await node_peer.cmd(op="publish",topic="orders.created",value={"n":1}))[python_peer.id]["success"])
+                    self.assertEqual((await asyncio.wait_for(anext(subscription),3))["data"],{"n":1})
+                    self.assertEqual(await python_peer.invoke(node_peer.id,"test.echo",{"still":"live"}),{"still":"live"})
+                self.assertEqual(await node_peer.cmd(op="subscriptionCount"),0)
+                await node_peer.cmd(op="connect",peer=python_peer.id,endpoint=node_endpoint)
+                self.assertTrue(await node_peer.cmd(op="subscribe",peer=python_peer.id,topic="orders.created",endpoint=node_endpoint))
+                self.assertEqual(len(python_peer.inbound_sessions),1)
+                self.assertTrue((await python_peer.publish("orders.created",{"n":2}))[node_peer.id]["success"])
+                self.assertEqual((await node_peer.cmd(op="eventNext",peer=python_peer.id,topic="orders.created"))["data"],{"n":2})
+                self.assertTrue(await node_peer.cmd(op="unsubscribe",peer=python_peer.id,topic="orders.created"))
+                self.assertFalse(python_peer.subscriptions)
+                python_peer.grant(node_peer.id,["event.receive:orders.created","rpc.invoke:test.echo"])
+                denied=await node_peer.cmd(op="subscribe",peer=python_peer.id,topic="orders.created",endpoint=node_endpoint)
+                self.assertEqual(denied["error"],"FORBIDDEN")
+                self.assertEqual(len(python_peer.inbound_sessions),1)
+            finally:
+                await asyncio.gather(python_peer.close(),node_peer.close())
+
     async def test_message_iterators(self):
         with tempfile.TemporaryDirectory() as tmp:
             python_peer=await Mesh(Path(tmp)/"python").start()

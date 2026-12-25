@@ -46,10 +46,10 @@ consumption. Slow or disconnected subscribers can lose events.
 Subscription close attempts a bounded UNSUBSCRIBE acknowledgement when idle;
 concurrent reads and failed connections use socket closure for cleanup.
 Explicit sessions carry acknowledged MESSAGE frames, request/reply,
-capability listing and concurrent JSON RPC over one TLS connection, and
+capability listing, concurrent JSON RPC and exact-topic events over one TLS connection, and
 exchange PING/PONG every 15 seconds. The receiver closes an idle session
 after 45 seconds and admits one inbound session per peer. The current session
-does not multiplex streaming RPC, events or files, nor automatically
+does not multiplex streaming RPC or files, nor automatically
 reconnect. Concurrent calls to connect for one peer now share an opening
 attempt; explicit `disconnect` and `reconnect` do not replay messages.
 The initial API takes a profile directory and explicit endpoint. Python and Node

@@ -114,6 +114,45 @@ class EventSubscription:
     async def __aexit__(self, *_):
         await self.close()
 
+class SessionEventSubscription:
+    """Bounded event queue owned by an authenticated persistent session."""
+    def __init__(self, session, topic):
+        self.session,self.topic=session,topic
+        self.queue=asyncio.Queue(maxsize=32)
+        self.closed=False
+    def __aiter__(self): return self
+    async def __anext__(self):
+        if self.closed and self.queue.empty(): raise StopAsyncIteration
+        item=await self.queue.get()
+        if item is None: raise StopAsyncIteration
+        return item
+    def _feed(self, event):
+        if self.closed: return
+        body=event["body"]
+        if set(body)!={"topic","event_id","data"} or body["topic"]!=self.topic or not isinstance(body["event_id"],str) or not EVENT_ID.fullmatch(body["event_id"]):
+            raise MeshError("INVALID_FRAME")
+        if not self.session.mesh._allowed(self.session.peer,"event.receive:"+self.topic):
+            raise MeshError("FORBIDDEN")
+        try: self.queue.put_nowait({"peer":self.session.peer,**body})
+        except asyncio.QueueFull as exc: raise MeshError("RESOURCE_EXHAUSTED") from exc
+    def _stop(self):
+        if self.closed: return
+        self.closed=True
+        if self.queue.full(): self.queue.get_nowait()
+        self.queue.put_nowait(None)
+    async def close(self):
+        if self.closed: return
+        try:
+            if not self.session.closed:
+                reply=await self.session._roundtrip(frame("UNSUBSCRIBE",{"topic":self.topic}),"ACK",2)
+                if reply["body"]!={"status":"accepted"}: raise MeshError("INVALID_FRAME")
+        finally:
+            if self.session.subscriptions.get(self.topic) is self:
+                del self.session.subscriptions[self.topic]
+            self._stop()
+    async def __aenter__(self): return self
+    async def __aexit__(self,*_): await self.close()
+
 def frame(kind, body, **extra):
     return dict(v=1, id=str(uuid.uuid4()), type=kind, body=body, **extra)
 
@@ -139,6 +178,7 @@ class MessageSession:
         self.mesh, self.peer, self.reader, self.writer = mesh, peer, reader, writer
         self.lock = asyncio.Lock()
         self.pending = {}
+        self.subscriptions={}
         self.closed = False
         self.reader_task = asyncio.create_task(self._read_replies())
         self.heartbeat = asyncio.create_task(self._heartbeat())
@@ -172,6 +212,12 @@ class MessageSession:
         try:
             while not self.closed:
                 reply=await read_frame(self.reader)
+                if reply["type"]=="EVENT" and "reply_to" not in reply:
+                    topic=reply["body"].get("topic")
+                    subscription=self.subscriptions.get(topic)
+                    if not subscription: raise MeshError("INVALID_FRAME")
+                    subscription._feed(reply)
+                    continue
                 target=reply.get("reply_to")
                 future=self.pending.get(target)
                 if not future or future.done(): raise MeshError("INVALID_FRAME")
@@ -210,6 +256,19 @@ class MessageSession:
     async def capabilities(self,filter=None,*,timeout=10):
         return await self._roundtrip(frame("CAP_LIST",{} if filter is None else {"filter":filter}),"CAP_RESULT",timeout)
 
+    async def subscribe(self,topic,*,timeout=10):
+        if topic in self.subscriptions or len(self.subscriptions)>=32: raise MeshError("BUSY",True)
+        subscription=SessionEventSubscription(self,topic)
+        self.subscriptions[topic]=subscription
+        try:
+            reply=await self._roundtrip(frame("SUBSCRIBE",{"topic":topic}),"ACK",timeout)
+            if reply["body"]!={"status":"accepted"}: raise MeshError("INVALID_FRAME")
+            return subscription
+        except BaseException:
+            self.subscriptions.pop(topic,None)
+            subscription._stop()
+            raise
+
     async def _heartbeat(self):
         try:
             while not self.closed:
@@ -229,6 +288,8 @@ class MessageSession:
         self.mesh.active.discard(self.writer)
         for future in self.pending.values():
             if not future.done(): future.set_exception(MeshError("UNAVAILABLE"))
+        for subscription in self.subscriptions.values(): subscription._stop()
+        self.subscriptions.clear()
         if asyncio.current_task() is not self.reader_task:
             self.reader_task.cancel()
         if asyncio.current_task() is not self.heartbeat:
@@ -662,6 +723,26 @@ class Mesh:
                         await respond("ERROR",{"code":"BUSY","message":"Handler limit","retryable":True},current)
                     else:
                         schedule(run_request(current,value,body["timeout_ms"]))
+                elif kind == "SUBSCRIBE":
+                    topic=body.get("topic")
+                    if set(body)!={"topic"} or not isinstance(topic,str) or len(topic)>128 or not TOPIC.fullmatch(topic) or "reply_to" in current or "stream" in current or "seq" in current:
+                        raise MeshError("INVALID_FRAME")
+                    if not self._allowed(peer,"event.subscribe:"+topic):
+                        await respond("ERROR",{"code":"FORBIDDEN","message":"Operation denied","retryable":False},current)
+                    elif peer in self.subscriptions.get(topic,{}).values():
+                        await respond("ERROR",{"code":"CONFLICT","message":"Already subscribed","retryable":False},current)
+                    elif sum(map(len,self.subscriptions.values()))>=32:
+                        await respond("ERROR",{"code":"BUSY","message":"Subscriber limit","retryable":True},current)
+                    else:
+                        self.subscriptions.setdefault(topic,{})[writer]=peer
+                        await respond("ACK",{"status":"accepted"},current)
+                elif kind == "UNSUBSCRIBE":
+                    topic=body.get("topic")
+                    if set(body)!={"topic"} or not isinstance(topic,str) or writer not in self.subscriptions.get(topic,{}) or "reply_to" in current or "stream" in current or "seq" in current:
+                        raise MeshError("INVALID_FRAME")
+                    del self.subscriptions[topic][writer]
+                    if not self.subscriptions[topic]: del self.subscriptions[topic]
+                    await respond("ACK",{"status":"accepted"},current)
                 elif kind == "CLOSE":
                     if set(body) != {"reason"} or not isinstance(body["reason"],str) or len(body["reason"]) > 128:
                         raise MeshError("INVALID_FRAME")
@@ -674,6 +755,9 @@ class Mesh:
         finally:
             for task in running: task.cancel()
             if running: await asyncio.gather(*running,return_exceptions=True)
+            for topic,subscribers in list(self.subscriptions.items()):
+                subscribers.pop(writer,None)
+                if not subscribers: del self.subscriptions[topic]
             if self.inbound_sessions.get(peer) is writer:
                 del self.inbound_sessions[peer]
     async def _serve_rpc_stream(self, peer, reader, writer, request, handler, deadline_ms):
@@ -1009,6 +1093,9 @@ class Mesh:
             raise MeshError("INVALID_ARGUMENT")
         if not self._allowed(peer,"event.receive:"+topic):
             raise MeshError("FORBIDDEN")
+        session=self.sessions.get(peer)
+        if session and not session.closed:
+            return await session.subscribe(topic,timeout=timeout)
         async with asyncio.timeout(timeout):
             if peer not in self.identity.trust or self.identity.trust[peer]["blocked"]:
                 raise MeshError("UNAUTHENTICATED")
