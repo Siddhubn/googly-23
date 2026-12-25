@@ -10,6 +10,19 @@ function fakeMesh(){return {handlers:new Map(),remote:null,caller:'owner',denied
   advertise(){},allowed(_peer,grant){return !this.denied.has(grant);},invoke(_peer,method,value){return this.remote.handlers.get(method)(this.caller,value);}};}
 const schema={type:'object',properties:{text:{type:'string'}},required:['text']};
 
+test('cancel acknowledgement after completion preserves owner result',async()=>{
+  const workerMesh=fakeMesh(),ownerMesh=fakeMesh();ownerMesh.remote=workerMesh;
+  const worker=new Tasks(workerMesh),owner=new Tasks(ownerMesh);
+  worker.registerWorker('demo.echo',async payload=>payload,schema,schema);
+  const handle=await owner.submit('worker','demo.echo',{text:'already done'});
+  const status=workerMesh.handlers.get('googly-23.tasks.status');
+  while((await status('owner',handle.ids)).state==='RUNNING')await new Promise(resolve=>setTimeout(resolve,5));
+  assert.equal(owner.ownerStatus(handle.ids.task_id).state,'RUNNING');
+  assert.deepEqual(await handle.cancel(),{accepted:true});
+  assert.equal(owner.ownerStatus(handle.ids.task_id).state,'COMPLETED');
+  assert.deepEqual(owner.ownerStatus(handle.ids.task_id).result,{text:'already done'});
+});
+
 test('heartbeat renews a short lease and reports progress',async()=>{
   const workerMesh=fakeMesh(),ownerMesh=fakeMesh();
   workerMesh.remote=ownerMesh;workerMesh.caller='worker';ownerMesh.remote=workerMesh;

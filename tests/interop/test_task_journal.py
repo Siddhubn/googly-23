@@ -29,6 +29,18 @@ SCHEMA={"type":"object","properties":{"text":{"type":"string"}},"required":["tex
 
 
 class JournalTests(unittest.IsolatedAsyncioTestCase):
+    async def test_cancel_ack_after_completion_preserves_owner_result(self):
+        worker_mesh=FakeMesh();owner_mesh=FakeMesh();owner_mesh.remote=worker_mesh
+        worker=Tasks(worker_mesh);owner=Tasks(owner_mesh)
+        async def echo(payload, _ctx): return payload
+        worker.register_worker("demo.echo",echo,SCHEMA,SCHEMA)
+        handle=await owner.submit("worker","demo.echo",{"text":"already done"})
+        await worker.records[handle.ids["task_id"]]["running"]
+        self.assertEqual(owner.owner_status(handle.ids["task_id"])["state"],"RUNNING")
+        self.assertEqual(await handle.cancel(),{"accepted":True})
+        self.assertEqual(owner.owner_status(handle.ids["task_id"])["state"],"COMPLETED")
+        self.assertEqual(owner.owner_status(handle.ids["task_id"])["result"],{"text":"already done"})
+
     async def test_heartbeat_renews_short_lease_and_reports_progress(self):
         worker_mesh=FakeMesh();owner_mesh=FakeMesh()
         worker_mesh.remote=owner_mesh;worker_mesh.caller="worker"

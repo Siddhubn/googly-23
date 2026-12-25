@@ -76,6 +76,9 @@ each authenticated status call renews its worker lease. The deadline may be
 up to five minutes; the lease is at most 30 seconds. A handler should check
 `context.lease_valid` (Python) or `context.leaseValid()` (TypeScript) before
 an external side effect, and cooperate with cancellation.
+`cancel()` acknowledges the request and then checks worker status when
+available. A worker that already completed remains `COMPLETED`; the cancel
+acknowledgement alone does not establish a terminal state.
 
 For optional worker recovery, create `Tasks(mesh, journal_path=path)` in
 Python or `new Tasks(mesh, path)` in TypeScript. The journal is a private,
