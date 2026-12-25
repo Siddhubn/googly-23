@@ -98,7 +98,17 @@ process per journal path. Status snapshots reject malformed progress and do
 not move backward from a terminal state. A Python worker also preserves a
 lease-expired state when its handler raises after cancellation.
 
-This slice still has one generation per task and no worker callbacks,
-reassignment, automatic retries, approval tokens or remote shell.
+After an owner restart, call `await tasks.reconcile(task_id, endpoint=...)`
+in Python or `await tasks.reconcile(taskId, endpoint)` in TypeScript to check
+an uncertain attempt. The worker must grant
+`rpc.invoke:googly-23.tasks.snapshot` and `tasks.status:<type>` to that owner.
+The snapshot query does not renew a running worker lease. A confirmed terminal
+result replaces the local `RECOVERY_UNCERTAIN` record; running, missing or
+still-uncertain work remains uncertain and is never replayed. Keep the exact
+task ID from `owner_status` / `ownerStatus` or the journal for this operation.
+
+This slice still has one generation per task and no durable callback replay,
+automatic reconciliation, reassignment, automatic retries, approval tokens
+or remote shell.
 It does not guarantee exactly once effects. Published package alphas predate
 these optional modules.

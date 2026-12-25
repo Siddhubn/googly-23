@@ -10,6 +10,54 @@ function fakeMesh(){return {handlers:new Map(),remote:null,caller:'owner',denied
   advertise(){},allowed(_peer,grant){return !this.denied.has(grant);},invoke(_peer,method,value){return this.remote.handlers.get(method)(this.caller,value);}};}
 const schema={type:'object',properties:{text:{type:'string'}},required:['text']};
 
+test('owner reconciles terminal result after both journals restart without replay',async()=>{
+  const root=mkdtempSync(join(tmpdir(),'googly23-reconcile-'));
+  try{
+    const workerPath=join(root,'worker.json'),ownerPath=join(root,'owner.json');
+    const workerMesh=fakeMesh(),worker=new Tasks(workerMesh,workerPath);
+    let calls=0;
+    worker.registerWorker('demo.echo',async payload=>{calls++;return payload;},schema,schema);
+    const ownerMesh=fakeMesh();ownerMesh.remote=workerMesh;
+    const owner=new Tasks(ownerMesh,ownerPath);
+    const handle=await owner.submit('worker','demo.echo',{text:'recovered'});
+    const status=workerMesh.handlers.get('googly-23.tasks.status');
+    while((await status('owner',handle.ids)).state==='RUNNING')await new Promise(resolve=>setTimeout(resolve,5));
+    const restoredWorkerMesh=fakeMesh();new Tasks(restoredWorkerMesh,workerPath);
+    const restoredOwnerMesh=fakeMesh();restoredOwnerMesh.remote=restoredWorkerMesh;
+    const restored=new Tasks(restoredOwnerMesh,ownerPath);
+    assert.equal(restored.ownerStatus(handle.ids.task_id).error,'RECOVERY_UNCERTAIN');
+    restoredWorkerMesh.denied.add('tasks.status:demo.echo');
+    await assert.rejects(restored.reconcile(handle.ids.task_id),e=>e.code==='FORBIDDEN');
+    restoredWorkerMesh.denied.clear();
+    const snapshot=restoredWorkerMesh.handlers.get('googly-23.tasks.snapshot');
+    restoredWorkerMesh.handlers.set('googly-23.tasks.snapshot',()=>({state:'COMPLETED',progress:2}));
+    await assert.rejects(restored.reconcile(handle.ids.task_id),e=>e.code==='INVALID_FRAME');
+    assert.equal(restored.ownerStatus(handle.ids.task_id).error,'RECOVERY_UNCERTAIN');
+    restoredWorkerMesh.handlers.set('googly-23.tasks.snapshot',snapshot);
+    assert.deepEqual((await restored.reconcile(handle.ids.task_id)).result,{text:'recovered'});
+    assert.equal(calls,1);
+    restoredOwnerMesh.remote=null;
+    assert.equal((await restored.reconcile(handle.ids.task_id)).state,'COMPLETED');
+  }finally{rmSync(root,{recursive:true,force:true});}
+});
+
+test('reconcile reads running state without renewing lease',async()=>{
+  const root=mkdtempSync(join(tmpdir(),'googly23-reconcile-running-'));
+  try{
+    const workerMesh=fakeMesh(),worker=new Tasks(workerMesh);
+    worker.registerWorker('demo.slow',async payload=>{await new Promise(resolve=>setTimeout(resolve,250));return payload;},schema,schema);
+    const ownerMesh=fakeMesh();ownerMesh.remote=workerMesh;
+    const path=join(root,'owner.json'),owner=new Tasks(ownerMesh,path);
+    const handle=await owner.submit('worker','demo.slow',{text:'unsafe'},{deadlineMs:500,leaseMs:80});
+    const restored=new Tasks(ownerMesh,path);
+    const before=worker.records.get(handle.ids.task_id).leaseExpires;
+    assert.equal((await restored.reconcile(handle.ids.task_id)).error,'RECOVERY_UNCERTAIN');
+    assert.equal(worker.records.get(handle.ids.task_id).leaseExpires,before);
+    await new Promise(resolve=>setTimeout(resolve,150));
+    assert.equal((await restored.reconcile(handle.ids.task_id)).state,'EXPIRED');
+  }finally{rmSync(root,{recursive:true,force:true});}
+});
+
 test('cancel acknowledgement after completion preserves owner result',async()=>{
   const workerMesh=fakeMesh(),ownerMesh=fakeMesh();ownerMesh.remote=workerMesh;
   const worker=new Tasks(workerMesh),owner=new Tasks(ownerMesh);

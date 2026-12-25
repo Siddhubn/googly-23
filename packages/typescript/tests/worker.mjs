@@ -92,6 +92,7 @@ for await (const line of readline.createInterface({input:process.stdin})) {
     else if(c.op==='delegate') {taskHandles.set(c.key,await agents.delegate(c.peer,c.type??'demo.echo',c.payload,{endpoint:c.endpoint,deadlineMs:c.deadlineMs,leaseMs:c.leaseMs}));result=true;}
     else if(c.op==='taskWait') result=await taskHandles.get(c.key).wait();
     else if(c.op==='taskStatus') result=await taskHandles.get(c.key).status();
+    else if(c.op==='taskIds') result=taskHandles.get(c.key).ids;
     else if(c.op==='taskSnapshot') result=tasks.ownerStatus(taskHandles.get(c.key).ids.task_id);
     else if(c.op==='taskCancel') result=await taskHandles.get(c.key).cancel();
     else if(c.op==='activeHandlers') result=mesh.activeHandlers;

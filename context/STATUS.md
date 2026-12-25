@@ -88,6 +88,9 @@ merged through [PR #3](https://github.com/Siddhubn/googly-23/pull/3) at
   Cancel acknowledgement now refreshes worker status when available, avoiding
   a false cancelled owner snapshot after a completion race. See
   [cancel race evidence](VERIFICATION_TASK_CANCEL_RACE_2026-12-25.md).
+  An explicit owner recovery query can now reconcile a confirmed terminal
+  worker outcome after restart without renewing a running lease or replaying
+  work. See [reconciliation evidence](VERIFICATION_TASK_RECONCILE_2026-12-25.md).
 
 ## Verification
 See [baseline evidence](VERIFICATION_2026-12-23.md), [DNS-SD evidence](VERIFICATION_DNS_SD_2026-12-23.md) and [file manifest evidence](VERIFICATION_FILES_2026-12-23.md). Shared wire fixtures
@@ -105,7 +108,7 @@ See [plain-language video evidence](VERIFICATION_PLAIN_LANGUAGE_VIDEO_2026-12-23
   [decisions](DECISIONS.md).
 - P2 event lifecycle and file transfer remain partial. RPC/capabilities and MD-06 need further hardening. P3 hardening and MD-09 remain pending.
 - P4–P6 optional MD-10–16 and MD-18 remain largely pending. Worker journal,
-  owner snapshots, terminal callbacks and lease renewal are partial task slices; durable callback reconciliation,
+  owner snapshots, terminal callbacks, lease renewal and explicit terminal reconciliation are partial task slices; durable callback replay and automatic reconciliation,
   generations, approval and agent lifecycle remain. P7 release gates and P8
   stable release gates and subsequent release approvals remain pending.
 
