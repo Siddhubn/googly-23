@@ -134,7 +134,8 @@ class Interop(unittest.IsolatedAsyncioTestCase):
         task_type="demo.echo"
         grants=["rpc.invoke:googly-23.agents.list","rpc.invoke:googly-23.tasks.offer",
                 "rpc.invoke:googly-23.tasks.start","rpc.invoke:googly-23.tasks.status",
-                "rpc.invoke:googly-23.tasks.cancel","rpc.invoke:googly-23.tasks.complete"]
+                "rpc.invoke:googly-23.tasks.cancel","rpc.invoke:googly-23.tasks.complete",
+                "rpc.invoke:googly-23.tasks.heartbeat"]
         for kind in ("demo.echo","demo.slow"):
             grants.extend(["agents.delegate:"+kind,"tasks.submit:"+kind,"tasks.status:"+kind,"tasks.cancel:"+kind,"tasks.callback:"+kind])
         schema={"type":"object","properties":{"text":{"type":"string","maxLength":1024}},
@@ -184,6 +185,19 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                     await asyncio.sleep(.01)
                 self.assertEqual(snapshot["result"],{"text":"from Node"})
                 self.assertEqual((await node_peer.cmd(op="taskWait",key="task"))["result"],{"text":"from Node"})
+                long_python=await tasks.submit(node_peer.id,"demo.slow",{"text":"renewed Node"},endpoint=endpoint,
+                                               deadline_ms=3000,lease_ms=500,agent_id="echo-agent")
+                await asyncio.sleep(.8)
+                self.assertEqual(tasks.owner_status(long_python.ids["task_id"])["state"],"RUNNING")
+                await asyncio.sleep(1.4)
+                self.assertEqual(tasks.owner_status(long_python.ids["task_id"])["result"],{"text":"renewed Node"})
+                self.assertTrue(await node_peer.cmd(op="delegate",key="heartbeat",type="demo.slow",peer=python_peer.id,
+                                                    payload={"text":"renewed Python"},endpoint=node_endpoint,
+                                                    deadlineMs=3000,leaseMs=500))
+                await asyncio.sleep(.8)
+                self.assertEqual((await node_peer.cmd(op="taskSnapshot",key="heartbeat"))["state"],"RUNNING")
+                await asyncio.sleep(1.4)
+                self.assertEqual((await node_peer.cmd(op="taskSnapshot",key="heartbeat"))["result"],{"text":"renewed Python"})
                 slow_handle=await agents.delegate(node_peer.id,"demo.slow",{"text":"cancelled"},endpoint=endpoint)
                 self.assertEqual((await slow_handle.cancel())["accepted"],True)
                 self.assertEqual((await slow_handle.wait())["state"],"CANCELLED")

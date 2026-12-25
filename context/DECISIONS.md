@@ -313,4 +313,18 @@ grant. Identical callbacks are acknowledged idempotently; conflicting or
 stale outcomes are rejected. Delivery failure never restarts a handler or
 changes the worker's durable result. Owners can still poll status. Reverse
 connectivity and explicit grants are required, so callback delivery is not
-promised. Progress heartbeats and retry/reconciliation remain separate work.
+promised. Retry and reconciliation remain separate work.
+
+## ADR-037: Owner-approved progress heartbeats
+
+The worker sends progress heartbeats over the same authenticated task callback
+boundary. The owner checks the selected peer and attempt, scoped callback
+grant, nonterminal state and local deadline before returning a lease duration.
+The worker renews its local lease only after a valid acceptance received
+before its previous lease expires. The interval is one third of the proposed
+lease, bounded between 100 milliseconds and 10 seconds to cap callback rate.
+Owner status polling remains an independent renewal path. Missed callbacks
+never trigger automatic replay, and a completed or uncertain owner cannot
+renew a stale worker attempt. Optional owner journals store the lease and
+deadline with snapshots; older version 2 journals still load and recover
+pending attempts conservatively.

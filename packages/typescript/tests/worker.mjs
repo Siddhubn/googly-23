@@ -89,7 +89,7 @@ for await (const line of readline.createInterface({input:process.stdin})) {
     else if(c.op==='aiEmbed') result=await ai.embed(c.peer,c.provider,c.model,c.texts,c.endpoint);
     else if(c.op==='aiStreamOpen') {streams.set(c.key,await ai.generateStream(c.peer,c.provider,c.model,c.messages,{},c.endpoint));result=true;}
     else if(c.op==='agentList') result=await agents.list(c.peer,c.endpoint);
-    else if(c.op==='delegate') {taskHandles.set(c.key,await agents.delegate(c.peer,c.type??'demo.echo',c.payload,{endpoint:c.endpoint}));result=true;}
+    else if(c.op==='delegate') {taskHandles.set(c.key,await agents.delegate(c.peer,c.type??'demo.echo',c.payload,{endpoint:c.endpoint,deadlineMs:c.deadlineMs,leaseMs:c.leaseMs}));result=true;}
     else if(c.op==='taskWait') result=await taskHandles.get(c.key).wait();
     else if(c.op==='taskStatus') result=await taskHandles.get(c.key).status();
     else if(c.op==='taskSnapshot') result=tasks.ownerStatus(taskHandles.get(c.key).ids.task_id);

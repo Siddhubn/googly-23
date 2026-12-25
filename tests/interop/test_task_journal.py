@@ -29,6 +29,31 @@ SCHEMA={"type":"object","properties":{"text":{"type":"string"}},"required":["tex
 
 
 class JournalTests(unittest.IsolatedAsyncioTestCase):
+    async def test_heartbeat_renews_short_lease_and_reports_progress(self):
+        worker_mesh=FakeMesh();owner_mesh=FakeMesh()
+        worker_mesh.remote=owner_mesh;worker_mesh.caller="worker"
+        owner_mesh.remote=worker_mesh
+        worker=Tasks(worker_mesh);owner=Tasks(owner_mesh)
+        async def slow(payload, ctx):
+            ctx.report_progress(.5)
+            await asyncio.sleep(.65)
+            return payload
+        worker.register_worker("demo.slow",slow,SCHEMA,SCHEMA)
+        handle=await owner.submit("worker","demo.slow",{"text":"renewed"},deadline_ms=1500,lease_ms=300)
+        await asyncio.sleep(.42)
+        self.assertEqual(owner.owner_status(handle.ids["task_id"])["progress"],.5)
+        await worker.records[handle.ids["task_id"]]["running"]
+        self.assertEqual(owner.owner_status(handle.ids["task_id"])["state"],"COMPLETED")
+        stale={**handle.ids,"progress":.8}
+        self.assertEqual(await owner._heartbeat("worker",stale),{"renewed":False})
+        with self.assertRaises(MeshError) as wrong:
+            await owner._heartbeat("worker",{**stale,"attempt_id":str(uuid.uuid4())})
+        self.assertEqual(wrong.exception.code,"NOT_FOUND")
+        owner_mesh.denied.add("tasks.callback:demo.slow")
+        with self.assertRaises(MeshError) as denied:
+            await owner._heartbeat("worker",stale)
+        self.assertEqual(denied.exception.code,"FORBIDDEN")
+
     async def test_completion_callback_binds_worker_attempt_and_grant(self):
         worker_mesh=FakeMesh();owner_mesh=FakeMesh()
         worker_mesh.remote=owner_mesh;worker_mesh.caller="worker"

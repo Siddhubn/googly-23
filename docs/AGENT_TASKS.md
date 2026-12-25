@@ -55,13 +55,19 @@ plus `agents.delegate:<type>`, `tasks.submit:<type>`,
 `tasks.status:<type>` and `tasks.cancel:<type>`. Pairing and grants are local
 decisions on each peer.
 
-For optional worker completion callbacks, the owner must additionally grant
-the worker `rpc.invoke:googly-23.tasks.complete` and
+For optional worker callbacks, the owner must additionally grant
+the worker `rpc.invoke:googly-23.tasks.complete`,
+`rpc.invoke:googly-23.tasks.heartbeat` and
 `tasks.callback:<type>`. The owner checks the authenticated worker identity,
 task ID, attempt ID and generation before accepting a terminal result. A
 duplicate callback for the same outcome is acknowledged; a conflicting or
 stale outcome is rejected. Callback delivery is best effort and owner polling
-remains the fallback. No progress heartbeat callback is implemented yet.
+remains the fallback. A running worker sends bounded progress heartbeats at
+most ten times per second and renews its local lease only after the selected
+owner accepts the heartbeat. `submit`/`delegate` accept a `lease_ms` (Python)
+or `leaseMs` (TypeScript) option between 1 and 30000 milliseconds. The default
+is 30000 milliseconds, capped by the task deadline. Leases shorter than 300
+milliseconds may expire before a heartbeat; use a longer lease or poll status.
 
 The caller obtains a handle from `agents.delegate(...)`, then awaits
 `handle.wait()` or `handle.cancel()`. Results are data, never trusted

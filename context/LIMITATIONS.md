@@ -113,8 +113,10 @@ observe AbortSignal for prompt resource release; ignored cancellation can
 hold a handler slot and external effects cannot be rolled back. This is not
 complete distributed task or agent lifecycle conformance.
 Terminal callbacks are optional and best effort. They require reverse
-connectivity and explicit grants on the owner. No heartbeat/progress callback,
-retry queue, reconnect replay or owner-worker reconciliation exists yet.
+connectivity and explicit grants on the owner. Progress heartbeats can renew
+short worker leases only while reverse connectivity and grants remain valid;
+they do not replace owner polling when unavailable. There is no durable
+callback retry queue, reconnect replay or owner-worker reconciliation yet.
 
 ## DNS-SD discovery slice
 
