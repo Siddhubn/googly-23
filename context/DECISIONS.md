@@ -328,3 +328,17 @@ never trigger automatic replay, and a completed or uncertain owner cannot
 renew a stale worker attempt. Optional owner journals store the lease and
 deadline with snapshots; older version 2 journals still load and recover
 pending attempts conservatively.
+
+## ADR-038: Bounded JSON streams on persistent sessions
+
+An open authenticated session now carries up to four concurrent JSON RPC
+streams along with ordinary correlated calls and events. A per-stream ID and
+request ID bind OPEN, DATA, END, CREDIT and CANCEL. Each caller buffers at
+most one DATA frame per stream and replenishes exact received frame bytes
+only after application consumption. Each receiver has one bounded pending
+credit control per stream, preserves the eight-handler cap and rechecks the
+method grant before each chunk. A malformed or overflowing stream frame
+closes the session; ending or cancelling one stream does not close other
+operations. The existing dedicated stream path remains for calls without an
+open session. This reuses the v1 wire contract, so no new frame type or
+extension is required. File transfer remains on a dedicated connection.
