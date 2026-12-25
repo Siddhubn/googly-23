@@ -58,8 +58,9 @@ export class TaskHandle {
   }
   async cancel(){
     const result=await this.tasks.mesh.invoke(this.peer,"googly-23.tasks.cancel",{...this.ids,reason:"caller cancelled"},this.endpoint);
-    if(result&&typeof result==="object"&&!Array.isArray(result)&&(result as {accepted?:boolean}).accepted===true)
-      this.tasks.updateOwner(this.ids.task_id,{state:"CANCELLED"});
+    if(result&&typeof result==="object"&&!Array.isArray(result)&&(result as {accepted?:boolean}).accepted===true){
+      try{await this.status();}catch{} // acknowledgement does not establish terminal state
+    }
     return result;
   }
 }

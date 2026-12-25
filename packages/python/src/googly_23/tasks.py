@@ -82,7 +82,9 @@ class TaskHandle:
                 await asyncio.sleep(.2)
     async def cancel(self):
         result=await self.tasks.mesh.invoke(self.peer,"googly-23.tasks.cancel",{**self.ids,"reason":"caller cancelled"},endpoint=self.endpoint)
-        if result=={"accepted":True}: self.tasks._owner_update(self.ids["task_id"],{"state":"CANCELLED"})
+        if result=={"accepted":True}:
+            try: await self.status()
+            except Exception: pass  # cancel acknowledgement is not a terminal status
         return result
 
 

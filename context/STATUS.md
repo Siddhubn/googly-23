@@ -84,6 +84,9 @@ merged through [PR #3](https://github.com/Siddhubn/googly-23/pull/3) at
   Optional progress heartbeats now renew worker leases after owner acceptance,
   with cross-language mutual TLS tests in both directions. See
   [heartbeat evidence](VERIFICATION_TASK_HEARTBEAT_2026-12-25.md).
+  Cancel acknowledgement now refreshes worker status when available, avoiding
+  a false cancelled owner snapshot after a completion race. See
+  [cancel race evidence](VERIFICATION_TASK_CANCEL_RACE_2026-12-25.md).
 
 ## Verification
 See [baseline evidence](VERIFICATION_2026-12-23.md), [DNS-SD evidence](VERIFICATION_DNS_SD_2026-12-23.md) and [file manifest evidence](VERIFICATION_FILES_2026-12-23.md). Shared wire fixtures
