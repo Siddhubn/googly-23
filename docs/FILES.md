@@ -38,6 +38,9 @@ an absolute destination. The receiver stores a verified transfer under
 `<inbox root>/<transfer UUID>/`. Chunks are hashed before durable staging;
 reusing the same UUID, owner and manifest after interruption requests only
 missing verified chunks. The final tree is verified and renamed into place.
+Transfers use a dedicated mutual-TLS connection even when peers have an
+established message session. File approval can pause without blocking session
+RPC, acknowledged messages or PING.
 
 Python receiver and sender:
 

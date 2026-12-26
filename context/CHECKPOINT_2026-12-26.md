@@ -25,3 +25,10 @@ socket test and the full Node 21/21, Python 50-test package gate passed.
 See [admission evidence](VERIFICATION_TCP_ADMISSION_2026-12-26.md). The
 stricter eight-active-handshake limit still needs a dedicated admission
 mechanism in both runtimes.
+
+## File/session boundary
+
+ADR-043 keeps `files:1` on a dedicated mutual-TLS connection. A real
+cross-language test held receiver approval pending while a persistent
+session continued RPC, acknowledged messaging and PING; transfers completed
+in both directions. See [isolation evidence](VERIFICATION_FILE_SESSION_ISOLATION_2026-12-26.md).

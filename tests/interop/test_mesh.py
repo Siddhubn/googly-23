@@ -470,6 +470,48 @@ class Interop(unittest.IsolatedAsyncioTestCase):
             finally:
                 await asyncio.gather(python_peer.close(),node_peer.close())
 
+    async def test_file_offer_does_not_block_persistent_session(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source=Path(tmp)/"source";source.mkdir()
+            content=b"session file isolation"*20000
+            (source/"data.bin").write_bytes(content)
+            python_peer=await Mesh(Path(tmp)/"python").start()
+            node_peer=await Node().start(Path(tmp)/"node")
+            offered=asyncio.Event();release=asyncio.Event()
+            async def accept(_peer,_manifest):
+                offered.set()
+                await release.wait()
+                return True
+            python_peer.configure_inbox("shared",Path(tmp)/"python-inbox",accept)
+            grants=["file.offer","file.receive:shared","message.receive","rpc.invoke:test.echo"]
+            try:
+                await node_peer.cmd(op="configureInbox",name="shared",root=str(Path(tmp)/"node-inbox"))
+                invitation=node_peer.info["invite"]
+                python_peer.pair(invitation,verified_fingerprint=invitation["cert_sha256"],grants=grants)
+                await node_peer.cmd(op="pair",invite=python_peer.export_invitation(),grants=grants)
+                endpoint=("127.0.0.1",node_peer.port)
+                node_endpoint={"host":"127.0.0.1","port":python_peer.port}
+                await python_peer.connect(node_peer.id,endpoint=endpoint)
+                await node_peer.cmd(op="connect",peer=python_peer.id,endpoint=node_endpoint)
+                sending=asyncio.create_task(node_peer.cmd(op="sendFile",peer=python_peer.id,
+                    root=str(source),inbox="shared",endpoint=node_endpoint))
+                await asyncio.wait_for(offered.wait(),5)
+                self.assertEqual(await python_peer.invoke(node_peer.id,"test.echo",{"during":"offer"}),{"during":"offer"})
+                self.assertEqual(await python_peer.send(node_peer.id,"during offer"),{"status":"accepted"})
+                await python_peer.sessions[node_peer.id].ping()
+                release.set()
+                result=await asyncio.wait_for(sending,10)
+                self.assertEqual(result["status"],"completed")
+                self.assertEqual((Path(tmp)/"python-inbox"/result["transfer_id"]/'data.bin').read_bytes(),content)
+                self.assertEqual((await node_peer.cmd(op="receive"))["value"],"during offer")
+                reverse=await python_peer.send_file(node_peer.id,source,"shared",endpoint=endpoint)
+                self.assertEqual(reverse["status"],"completed")
+                self.assertEqual((Path(tmp)/"node-inbox"/reverse["transfer_id"]/'data.bin').read_bytes(),content)
+                self.assertEqual(await python_peer.invoke(node_peer.id,"test.echo",{"after":"file"}),{"after":"file"})
+            finally:
+                release.set()
+                await asyncio.gather(python_peer.close(),node_peer.close())
+
     async def test_file_manifest_pages_cross_language(self):
         with tempfile.TemporaryDirectory() as tmp:
             source=Path(tmp)/"source";source.mkdir()
