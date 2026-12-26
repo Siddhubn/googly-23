@@ -365,3 +365,17 @@ writers before awaiting server shutdown. A bidirectional Python/Node session
 test keeps the remote peer online while Python closes; the installed wheel
 also passed the same lifecycle check after rebuilding. This changes local
 cleanup order only and does not change the wire protocol.
+
+## ADR-041: Explicit same-worker task retries with generation fencing
+
+An owner may explicitly retry a terminal failed, cancelled or expired task
+on its original worker with the same payload digest and idempotency key.
+Only a locally registered idempotent handler accepts a new attempt, and the
+prior handler must have finished cleanup. Generations increase monotonically
+from zero to at most two; callbacks, status requests and handles from older
+attempts are rejected. The owner persists the new attempt before the offer.
+A definitive authenticated offer rejection restores the prior owner record;
+an ambiguous transport failure fences the new attempt as uncertain. A
+recovered uncertain owner must opt in explicitly if it cannot reconcile.
+This does not claim exactly-once effects or make a remote handler safe by
+itself. There is no automatic retry or reassignment to a different worker.

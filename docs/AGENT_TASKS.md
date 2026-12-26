@@ -91,7 +91,7 @@ outcomes. `tasks.owner_status(task_id)` in Python or
 `tasks.ownerStatus(taskId)` in TypeScript reads that local snapshot. An
 in-flight owner attempt found after restart becomes
 `FAILED/RECOVERY_UNCERTAIN` without automatic replay. The journal stores
-payloads and results, so protect its directory as sensitive local data. The
+worker payloads and results, so protect its directory as sensitive local data. The
 default remains memory only. Version 1 worker journals migrate to version 2.
 Python and Node can load each other's version 2 owner journal. Use only one
 process per journal path. Status snapshots reject malformed progress and do
@@ -107,8 +107,23 @@ result replaces the local `RECOVERY_UNCERTAIN` record; running, missing or
 still-uncertain work remains uncertain and is never replayed. Keep the exact
 task ID from `owner_status` / `ownerStatus` or the journal for this operation.
 
-This slice still has one generation per task and no durable callback replay,
-automatic reconciliation, reassignment, automatic retries, approval tokens
-or remote shell.
+An application can explicitly retry a failed, cancelled or expired task on
+the **same worker** only when that worker registered its handler with
+`idempotent=True` (Python) or `{ idempotent: true }` (TypeScript). The caller
+must supply the original payload; its canonical digest and idempotency key
+must match the first attempt. Python:
+`new_handle = await tasks.retry(task_id, payload, endpoint=endpoint)`.
+TypeScript: `const newHandle = await tasks.retry(taskId, payload, { endpoint })`.
+A recovered
+`RECOVERY_UNCERTAIN` owner must first reconcile or pass `allow_ambiguous=True`
+in Python / `allowAmbiguous: true` in TypeScript as an explicit operator
+decision. The worker never automatically replays the handler. A retry uses a
+new attempt ID and one higher generation, up to generation 2. Old handles,
+status requests and callbacks cannot update the current attempt. A worker
+whose previous handler has not finished cleanup returns `BUSY`; retry after
+that handler stops. A non-idempotent worker rejects the offer.
+
+There is no durable callback replay, automatic reconciliation, reassignment,
+automatic retry, approval token or remote shell.
 It does not guarantee exactly once effects. Published package alphas predate
 these optional modules.
