@@ -32,3 +32,9 @@ ADR-043 keeps `files:1` on a dedicated mutual-TLS connection. A real
 cross-language test held receiver approval pending while a persistent
 session continued RPC, acknowledged messaging and PING; transfers completed
 in both directions. See [isolation evidence](VERIFICATION_FILE_SESSION_ISOLATION_2026-12-26.md).
+
+## Bounded explicit reconnect
+
+Both SDKs retry only connection establishment on explicit `reconnect`, at
+most five attempts within the caller timeout. A real cross-language restart
+test passed both directions. See [reconnect evidence](VERIFICATION_BOUNDED_RECONNECT_2026-12-26.md).

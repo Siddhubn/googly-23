@@ -40,6 +40,9 @@ cross-language test. Each transfer still consumes a connection slot, and
 physical LAN throughput/fairness remain unmeasured.
 The same cap and deadline now apply to request/reply handlers. Neither API
 currently supports wire cancellation or automatic safe retry.
+Explicit session `reconnect` retries transport setup at most five times
+within one deadline; it never replays an application operation. Background
+reconnection, automatic resubscription and endpoint failover remain open.
 Capabilities can be advertised and listed, with availability and metadata,
 but there is no push update, signed discovery hint, or automatic provider
 health checking. An advertised capability does not make an RPC callable.

@@ -4,7 +4,8 @@ import { Tasks } from '../dist/tasks.js';
 import { Agents } from '../dist/agents.js';
 import readline from 'node:readline';
 const testHost=process.env.GOOGLY23_TEST_HOST;
-const mesh=await Mesh.create({directory:process.argv[2],host:testHost??'127.0.0.1',lan:!!testHost});
+const mesh=await Mesh.create({directory:process.argv[2],host:testHost??'127.0.0.1',
+  port:Number(process.env.GOOGLY23_TEST_PORT??0),lan:!!testHost});
 mesh.onRequest(async (_peer,v,context)=>{
   if(v?.slow)return new Promise(resolve=>{
     const timer=setTimeout(()=>resolve('late'),1000);
@@ -65,7 +66,7 @@ for await (const line of readline.createInterface({input:process.stdin})) {
     else if(c.op==='connect') {await mesh.connect(c.peer,c.endpoint);result=true;}
     else if(c.op==='connectMany') {const all=await Promise.all(Array.from({length:8},()=>mesh.connect(c.peer,c.endpoint)));result=all.every(session=>session===all[0]);}
     else if(c.op==='disconnect') {await mesh.sessions.get(c.peer)?.close();result=true;}
-    else if(c.op==='reconnect') {await mesh.reconnect(c.peer,c.endpoint);result=true;}
+    else if(c.op==='reconnect') {await mesh.reconnect(c.peer,c.endpoint,c.timeoutMs??10000);result=true;}
     else if(c.op==='ping') {await mesh.sessions.get(c.peer).ping();result=true;}
     else if(c.op==='sessionCount') result=mesh.inboundSessions.size;
     else if(c.op==='socketCount') result=mesh.sockets.size;

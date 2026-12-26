@@ -403,3 +403,13 @@ session for RPC, acknowledged messaging and PING, then completed transfers
 in both directions. Session file multiplexing is therefore not a core gate
 for v1; resumability, quota and physical platform tests remain separate file
 gates. The dedicated connection counts toward the existing connection cap.
+
+## ADR-044: Bound retries to explicit session reconnection setup
+
+`reconnect` first closes the old session, then makes at most five connection
+attempts within one caller deadline. Transport refusal/reset/timeout receives
+exponential 250 ms to 10 s backoff with bounded jitter. Trust, TLS and HELLO
+validation run afresh on every attempt; authorization and protocol failures
+are not retried. This retries only session establishment, never a message,
+RPC, file chunk or task whose prior outcome might be unknown. Explicit
+reconnect does not turn on background reconnection or resubscription.
