@@ -29,6 +29,89 @@ SCHEMA={"type":"object","properties":{"text":{"type":"string"}},"required":["tex
 
 
 class JournalTests(unittest.IsolatedAsyncioTestCase):
+    async def test_shared_retry_generation_vectors(self):
+        vectors=json.loads((Path(__file__).resolve().parents[2]/"protocol/test-vectors/tasks.json").read_text())
+        tasks=Tasks(FakeMesh())
+        async def echo(payload,_ctx): return payload
+        tasks.register_worker(vectors["type"],echo,SCHEMA,SCHEMA,idempotent=True)
+        attempts=[]
+        for generation,attempt_id in zip(vectors["generations"],vectors["attempt_ids"]):
+            ids={"task_id":vectors["task_id"],"attempt_id":attempt_id,"generation":generation}
+            offer={**ids,"type":vectors["type"],"payload":vectors["payload"],"deadline_ms":10000,
+                   "lease_ms":10000,"idempotency_key":vectors["idempotency_key"]}
+            self.assertEqual(await tasks._offer("owner",offer),{"accepted":True})
+            attempts.append(ids)
+            if generation:
+                with self.assertRaises(MeshError) as stale:
+                    await tasks._snapshot("owner",attempts[-2])
+                self.assertEqual(stale.exception.code,"NOT_FOUND")
+            await tasks._cancel("owner",{**ids,"reason":"advance vector"})
+        with self.assertRaises(MeshError) as beyond:
+            await tasks._offer("owner",{**offer,"generation":3})
+        self.assertEqual(beyond.exception.code,"INVALID_ARGUMENT")
+
+    async def test_explicit_idempotent_retry_fences_old_attempt(self):
+        with tempfile.TemporaryDirectory() as root:
+            worker_mesh=FakeMesh();worker=Tasks(worker_mesh,journal_path=Path(root)/"worker.json")
+            calls=[]
+            async def retryable(payload,_ctx):
+                calls.append(payload)
+                if len(calls)<3: raise RuntimeError("test failure")
+                return payload
+            worker.register_worker("demo.retry",retryable,SCHEMA,SCHEMA,idempotent=True)
+            owner_mesh=FakeMesh();owner_mesh.remote=worker_mesh
+            owner=Tasks(owner_mesh,journal_path=Path(root)/"owner.json")
+            first=await owner.submit("worker","demo.retry",{"text":"same"})
+            self.assertEqual((await first.wait())["state"],"FAILED")
+            await worker.records[first.ids["task_id"]]["running"]
+            with self.assertRaises(MeshError): await owner.retry(first.ids["task_id"],{"text":"changed"})
+            second=await owner.retry(first.ids["task_id"],{"text":"same"})
+            self.assertEqual(second.ids["generation"],1)
+            self.assertNotEqual(second.ids["attempt_id"],first.ids["attempt_id"])
+            with self.assertRaises(MeshError): await first.status()
+            with self.assertRaises(MeshError): await worker._snapshot("owner",first.ids)
+            with self.assertRaises(MeshError):
+                await owner._complete("worker",{**first.ids,"state":"COMPLETED","result":{"text":"stale"}})
+            self.assertEqual((await second.wait())["state"],"FAILED")
+            await worker.records[first.ids["task_id"]]["running"]
+            restored_worker_mesh=FakeMesh();restored_worker=Tasks(restored_worker_mesh,journal_path=Path(root)/"worker.json")
+            restored_worker.register_worker("demo.retry",retryable,SCHEMA,SCHEMA,idempotent=True)
+            restored_owner_mesh=FakeMesh();restored_owner_mesh.remote=restored_worker_mesh
+            restored_owner=Tasks(restored_owner_mesh,journal_path=Path(root)/"owner.json")
+            third=await restored_owner.retry(first.ids["task_id"],{"text":"same"})
+            self.assertEqual(third.ids["generation"],2)
+            self.assertEqual((await third.wait())["result"],{"text":"same"})
+            with self.assertRaises(MeshError): await restored_owner.retry(first.ids["task_id"],{"text":"same"})
+            self.assertEqual(len(calls),3)
+
+    async def test_retry_rejects_non_idempotent_worker(self):
+        worker_mesh=FakeMesh();worker=Tasks(worker_mesh)
+        async def fail(_payload,_ctx): raise RuntimeError("failed")
+        worker.register_worker("demo.unsafe",fail,SCHEMA,SCHEMA)
+        owner_mesh=FakeMesh();owner_mesh.remote=worker_mesh
+        owner=Tasks(owner_mesh)
+        first=await owner.submit("worker","demo.unsafe",{"text":"same"})
+        self.assertEqual((await first.wait())["state"],"FAILED")
+        await worker.records[first.ids["task_id"]]["running"]
+        with self.assertRaises(MeshError) as denied:
+            await owner.retry(first.ids["task_id"],{"text":"same"})
+        self.assertEqual(denied.exception.code,"CONFLICT")
+        self.assertEqual(worker.records[first.ids["task_id"]]["generation"],0)
+        self.assertEqual(owner.owner_status(first.ids["task_id"])["generation"],0)
+
+    async def test_corrupt_retry_metadata_is_rejected(self):
+        with tempfile.TemporaryDirectory() as root:
+            path=Path(root)/"owner.json"
+            owner=Tasks(FakeMesh(),journal_path=path)
+            record={"task_id":str(uuid.uuid4()),"attempt_id":str(uuid.uuid4()),"generation":1,
+                    "peer":"worker","type":"demo.retry","state":"FAILED","updated":1000,
+                    "digest":"not-a-digest","idempotency_key":"same"}
+            owner.owner_records[record["task_id"]]=record
+            owner._persist()
+            with self.assertRaises(MeshError) as invalid:
+                Tasks(FakeMesh(),journal_path=path)
+            self.assertEqual(invalid.exception.code,"INVALID_ARGUMENT")
+
     async def test_owner_reconciles_confirmed_result_after_both_journals_restart(self):
         with tempfile.TemporaryDirectory() as root:
             worker_path=Path(root)/"worker.json";owner_path=Path(root)/"owner.json"
@@ -173,6 +256,45 @@ console.log(handle.ids.task_id);"""
             result=subprocess.run(["node","--input-type=module","-e",write_script,str(node_path)],cwd=root_dir,capture_output=True,text=True,check=True)
             restored=Tasks(FakeMesh(),journal_path=node_path)
             self.assertEqual(restored.owner_status(result.stdout.strip())["error"],"RECOVERY_UNCERTAIN")
+
+    async def test_generation_one_owner_journal_interchanges_with_node(self):
+        root_dir=Path(__file__).resolve().parents[2]
+        with tempfile.TemporaryDirectory() as root:
+            path=Path(root)/"python-owner.json"
+            worker_mesh=FakeMesh();worker=Tasks(worker_mesh)
+            calls=0
+            async def retryable(payload,_ctx):
+                nonlocal calls
+                calls+=1
+                if calls==1: raise RuntimeError("test failure")
+                return payload
+            worker.register_worker("demo.retry",retryable,SCHEMA,SCHEMA,idempotent=True)
+            owner_mesh=FakeMesh();owner_mesh.remote=worker_mesh
+            owner=Tasks(owner_mesh,journal_path=path)
+            first=await owner.submit("worker","demo.retry",{"text":"python"})
+            await first.wait()
+            await worker.records[first.ids["task_id"]]["running"]
+            second=await owner.retry(first.ids["task_id"],{"text":"python"})
+            await second.wait()
+            read_script="""import { Tasks } from './packages/typescript/dist/tasks.js';
+const task=new Tasks({registerRpc(){}},process.argv[1]);
+console.log(JSON.stringify(task.ownerStatus(process.argv[2])));"""
+            result=subprocess.run(["node","--input-type=module","-e",read_script,str(path),first.ids["task_id"]],
+                                  cwd=root_dir,capture_output=True,text=True,check=True)
+            self.assertEqual(json.loads(result.stdout)["generation"],1)
+
+            node_path=Path(root)/"node-owner.json"
+            write_script="""import { Tasks } from './packages/typescript/dist/tasks.js';
+const mesh={registerRpc(){},invoke(_peer,method){return method.endsWith('offer')?{accepted:true}:{started:true};}};
+const task=new Tasks(mesh,process.argv[1]);
+const first=await task.submit('worker','demo.retry',{text:'node'});
+task.updateOwner(first.ids.task_id,{state:'FAILED',error:'INTERNAL'});
+await task.retry(first.ids.task_id,{text:'node'});
+console.log(first.ids.task_id);"""
+            result=subprocess.run(["node","--input-type=module","-e",write_script,str(node_path)],
+                                  cwd=root_dir,capture_output=True,text=True,check=True)
+            restored=Tasks(FakeMesh(),journal_path=node_path)
+            self.assertEqual(restored.owner_status(result.stdout.strip())["generation"],1)
 
     async def test_owner_result_and_uncertain_restart_are_durable(self):
         with tempfile.TemporaryDirectory() as root:

@@ -31,6 +31,13 @@ ai.registerEmbeddingProvider('local.embed',{
   embed:async(model,texts)=>({model_id:model,vectors:texts.map(text=>[text.length,text.split(' ').length])})
 });
 const tasks=new Tasks(mesh);
+let retryCalls=0;
+tasks.registerWorker('demo.retry',async payload=>{
+  retryCalls++;
+  if(retryCalls===1)throw Error('test attempt failure');
+  return payload;
+},{type:'object',properties:{text:{type:'string'}},required:['text']},
+{type:'object',properties:{text:{type:'string'}},required:['text']},{idempotent:true});
 const agents=new Agents(mesh,tasks);
 const inputSchema={type:'object',properties:{text:{type:'string',maxLength:1024}},required:['text'],additionalProperties:false};
 agents.registerAgent({agent_id:'echo-agent',name:'Echo Agent',description:'Returns approved text',version:'1',
@@ -94,6 +101,9 @@ for await (const line of readline.createInterface({input:process.stdin})) {
     else if(c.op==='taskWait') result=await taskHandles.get(c.key).wait();
     else if(c.op==='taskStatus') result=await taskHandles.get(c.key).status();
     else if(c.op==='taskIds') result=taskHandles.get(c.key).ids;
+    else if(c.op==='taskSubmit') {taskHandles.set(c.key,await tasks.submit(c.peer,'demo.retry',c.payload,{endpoint:c.endpoint}));result=true;}
+    else if(c.op==='taskRetry') {const old=taskHandles.get(c.key);taskHandles.set(c.key,
+      await tasks.retry(old.ids.task_id,c.payload,{endpoint:c.endpoint}));result=taskHandles.get(c.key).ids;}
     else if(c.op==='taskSnapshot') result=tasks.ownerStatus(taskHandles.get(c.key).ids.task_id);
     else if(c.op==='taskCancel') result=await taskHandles.get(c.key).cancel();
     else if(c.op==='activeHandlers') result=mesh.activeHandlers;

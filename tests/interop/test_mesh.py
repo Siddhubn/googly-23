@@ -61,6 +61,48 @@ class Wire(unittest.TestCase):
                         decode(raw)
 
 class Interop(unittest.IsolatedAsyncioTestCase):
+    async def test_idempotent_retry_generation_cross_language(self):
+        task_grants=["rpc.invoke:googly-23.tasks.offer","rpc.invoke:googly-23.tasks.start",
+                     "rpc.invoke:googly-23.tasks.status","rpc.invoke:googly-23.tasks.complete",
+                     "rpc.invoke:googly-23.tasks.heartbeat","tasks.submit:demo.retry",
+                     "tasks.status:demo.retry","tasks.callback:demo.retry"]
+        schema={"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}
+        with tempfile.TemporaryDirectory() as tmp:
+            python_peer=await Mesh(Path(tmp)/"python").start()
+            node_peer=await Node().start(Path(tmp)/"node")
+            tasks=Tasks(python_peer)
+            calls=[]
+            async def retryable(payload,_context):
+                calls.append(payload)
+                if len(calls)==1: raise RuntimeError("test attempt failure")
+                return payload
+            tasks.register_worker("demo.retry",retryable,schema,schema,idempotent=True)
+            try:
+                invitation=node_peer.info["invite"]
+                python_peer.pair(invitation,verified_fingerprint=invitation["cert_sha256"],grants=task_grants)
+                await node_peer.cmd(op="pair",invite=python_peer.export_invitation(),grants=task_grants)
+                python_peer.endpoints[node_peer.id]=("127.0.0.1",node_peer.port)
+                node_endpoint={"host":"127.0.0.1","port":python_peer.port}
+                await node_peer.cmd(op="connect",peer=python_peer.id,endpoint=node_endpoint)
+                first=await tasks.submit(node_peer.id,"demo.retry",{"text":"Python owner"},
+                                         endpoint=("127.0.0.1",node_peer.port))
+                self.assertEqual((await first.wait())["state"],"FAILED")
+                second=await tasks.retry(first.ids["task_id"],{"text":"Python owner"},
+                                         endpoint=("127.0.0.1",node_peer.port))
+                self.assertEqual(second.ids["generation"],1)
+                self.assertEqual((await second.wait())["result"],{"text":"Python owner"})
+                self.assertTrue(await node_peer.cmd(op="taskSubmit",key="retry",peer=python_peer.id,
+                                                    payload={"text":"Node owner"},endpoint=node_endpoint))
+                self.assertEqual((await node_peer.cmd(op="taskWait",key="retry"))["state"],"FAILED")
+                old_ids=await node_peer.cmd(op="taskIds",key="retry")
+                await tasks.records[old_ids["task_id"]]["running"]
+                new_ids=await node_peer.cmd(op="taskRetry",key="retry",payload={"text":"Node owner"},endpoint=node_endpoint)
+                self.assertEqual(new_ids.get("generation"),1,new_ids)
+                self.assertEqual((await node_peer.cmd(op="taskWait",key="retry"))["result"],{"text":"Node owner"})
+                self.assertEqual(len(calls),2)
+            finally:
+                await asyncio.gather(python_peer.close(),node_peer.close())
+
     async def test_repeated_session_connect_close_releases_resources(self):
         with tempfile.TemporaryDirectory() as tmp:
             python_peer=await Mesh(Path(tmp)/"python").start()

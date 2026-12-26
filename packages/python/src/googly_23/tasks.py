@@ -16,6 +16,11 @@ from .mesh import MeshError, EVENT_ID
 
 _TYPE=re.compile(r"[a-z0-9_-]+(?:\.[a-z0-9_-]+)*\Z")
 _TERMINAL={"COMPLETED","FAILED","CANCELLED","EXPIRED"}
+_MAX_GENERATION=2
+
+
+def _generation(value):
+    return type(value) is int and 0<=value<=_MAX_GENERATION
 
 
 def _schema(value, schema, depth=0):
@@ -70,6 +75,9 @@ class TaskHandle:
     def __init__(self, tasks, peer, endpoint, identifiers, task_type):
         self.tasks,self.peer,self.endpoint,self.ids,self.task_type=tasks,peer,endpoint,identifiers,task_type
     async def status(self):
+        owner=self.tasks.owner_records.get(self.ids["task_id"])
+        if owner is None or any(owner[key]!=self.ids[key] for key in self.ids):
+            raise MeshError("CONFLICT")
         state=await self.tasks.mesh.invoke(self.peer,"googly-23.tasks.status",self.ids,endpoint=self.endpoint)
         self.tasks._owner_update(self.ids["task_id"],state)
         return state
@@ -81,6 +89,9 @@ class TaskHandle:
                     return state
                 await asyncio.sleep(.2)
     async def cancel(self):
+        owner=self.tasks.owner_records.get(self.ids["task_id"])
+        if owner is None or any(owner[key]!=self.ids[key] for key in self.ids):
+            raise MeshError("CONFLICT")
         result=await self.tasks.mesh.invoke(self.peer,"googly-23.tasks.cancel",{**self.ids,"reason":"caller cancelled"},endpoint=self.endpoint)
         if result=={"accepted":True}:
             try: await self.status()
@@ -124,7 +135,7 @@ class Tasks:
             for entry in data["records"]:
                 if not isinstance(entry,dict) or not all(isinstance(entry.get(k),str) for k in ("task_id","attempt_id","owner","type","digest","idempotency_key","state")):
                     raise ValueError("invalid record")
-                if not EVENT_ID.fullmatch(entry["task_id"]) or not EVENT_ID.fullmatch(entry["attempt_id"]) or entry.get("generation")!=0 or entry["state"] not in _TERMINAL|{"ACCEPTED","RUNNING"}:
+                if not EVENT_ID.fullmatch(entry["task_id"]) or not EVENT_ID.fullmatch(entry["attempt_id"]) or not _generation(entry.get("generation")) or entry["state"] not in _TERMINAL|{"ACCEPTED","RUNNING"}:
                     raise ValueError("invalid record")
                 if entry["task_id"] in self.records: raise ValueError("duplicate record")
                 record={**entry,"running":None,"expires":time.monotonic()}
@@ -137,8 +148,12 @@ class Tasks:
             owners=data.get("owners",[]) if data["version"]==2 else []
             if not isinstance(owners,list) or len(owners)>128: raise ValueError("invalid owner journal")
             for entry in owners:
-                if not isinstance(entry,dict) or not all(isinstance(entry.get(k),str) for k in ("task_id","attempt_id","peer","type","state")) or not EVENT_ID.fullmatch(entry["task_id"]) or not EVENT_ID.fullmatch(entry["attempt_id"]) or entry.get("generation")!=0 or not _TYPE.fullmatch(entry["type"]) or type(entry.get("updated")) not in (int,float) or not 0<=entry["updated"]<10**15 or entry["state"] not in _TERMINAL|{"CREATED","ACCEPTED","RUNNING"} or ("lease_ms" in entry and (type(entry["lease_ms"]) is not int or not 1<=entry["lease_ms"]<=30000)) or ("deadline_at" in entry and (type(entry["deadline_at"]) is not int or not 0<=entry["deadline_at"]<10**15)):
+                if not isinstance(entry,dict) or not all(isinstance(entry.get(k),str) for k in ("task_id","attempt_id","peer","type","state")) or not EVENT_ID.fullmatch(entry["task_id"]) or not EVENT_ID.fullmatch(entry["attempt_id"]) or not _generation(entry.get("generation")) or not _TYPE.fullmatch(entry["type"]) or type(entry.get("updated")) not in (int,float) or not 0<=entry["updated"]<10**15 or entry["state"] not in _TERMINAL|{"CREATED","ACCEPTED","RUNNING"} or ("lease_ms" in entry and (type(entry["lease_ms"]) is not int or not 1<=entry["lease_ms"]<=30000)) or ("deadline_at" in entry and (type(entry["deadline_at"]) is not int or not 0<=entry["deadline_at"]<10**15)):
                     raise ValueError("invalid owner record")
+                if (("digest" in entry and (not isinstance(entry["digest"],str) or not re.fullmatch(r"[0-9a-f]{64}",entry["digest"]))) or
+                        ("idempotency_key" in entry and (not isinstance(entry["idempotency_key"],str) or not 1<=len(entry["idempotency_key"])<=128)) or
+                        ("agent_id" in entry and entry["agent_id"] is not None and not isinstance(entry["agent_id"],str))):
+                    raise ValueError("invalid retry metadata")
                 if entry["task_id"] in self.owner_records: raise ValueError("duplicate owner record")
                 record=dict(entry)
                 if record["state"] not in _TERMINAL:
@@ -269,7 +284,7 @@ class Tasks:
         for key in ("task_id","attempt_id"):
             if not isinstance(value[key],str) or not EVENT_ID.fullmatch(value[key]):
                 raise MeshError("INVALID_ARGUMENT")
-        if type(value["generation"]) is not int or value["generation"]!=0:
+        if not _generation(value["generation"]):
             raise MeshError("INVALID_ARGUMENT")
         record=self.records.get(value["task_id"])
         if not record or record["owner"]!=peer or any(record[k]!=value[k] for k in ("attempt_id","generation")):
@@ -298,7 +313,7 @@ class Tasks:
             raise MeshError("INVALID_ARGUMENT")
         for key in ("task_id","attempt_id"):
             if not isinstance(value[key],str) or not EVENT_ID.fullmatch(value[key]): raise MeshError("INVALID_ARGUMENT")
-        if type(value["generation"]) is not int or value["generation"]!=0 or type(value["deadline_ms"]) is not int or not 1<=value["deadline_ms"]<=300000 or type(value["lease_ms"]) is not int or not 1<=value["lease_ms"]<=30000 or not isinstance(value["idempotency_key"],str) or not 1<=len(value["idempotency_key"])<=128:
+        if not _generation(value["generation"]) or type(value["deadline_ms"]) is not int or not 1<=value["deadline_ms"]<=300000 or type(value["lease_ms"]) is not int or not 1<=value["lease_ms"]<=30000 or not isinstance(value["idempotency_key"],str) or not 1<=len(value["idempotency_key"])<=128:
             raise MeshError("INVALID_ARGUMENT")
         task_type=value["type"]
         if not isinstance(task_type,str) or task_type not in self.workers: raise MeshError("NOT_FOUND")
@@ -318,10 +333,18 @@ class Tasks:
         if existing and existing!=(value["task_id"],payload_digest): raise MeshError("CONFLICT")
         previous=self.records.get(value["task_id"])
         if previous:
-            if previous["owner"]!=peer or previous["digest"]!=payload_digest or previous["attempt_id"]!=value["attempt_id"]:
+            if previous["owner"]!=peer or previous["type"]!=task_type or previous["digest"]!=payload_digest or previous["idempotency_key"]!=value["idempotency_key"] or previous.get("agent_id")!=value.get("agent_id"):
                 raise MeshError("CONFLICT")
-            return {"accepted":previous["state"] not in {"FAILED","EXPIRED","CANCELLED"}}
-        if len(self.records)>=128 or sum(r["owner"]==peer and r["state"] not in _TERMINAL for r in self.records.values())>=32:
+            if previous["generation"]==value["generation"] and previous["attempt_id"]==value["attempt_id"]:
+                return {"accepted":previous["state"] not in {"FAILED","EXPIRED","CANCELLED"}}
+            if (value["generation"]!=previous["generation"]+1 or value["attempt_id"]==previous["attempt_id"] or
+                    previous["state"] not in {"FAILED","EXPIRED","CANCELLED"} or not worker[3]):
+                raise MeshError("CONFLICT")
+            if previous.get("running") is not None and not previous["running"].done():
+                raise MeshError("BUSY",True)
+        elif value["generation"]!=0:
+            raise MeshError("NOT_FOUND")
+        if (not previous and len(self.records)>=128) or sum(r["owner"]==peer and r["state"] not in _TERMINAL for r in self.records.values())>=32:
             raise MeshError("BUSY",True)
         now=asyncio.get_running_loop().time()
         record={**value,"owner":peer,"digest":payload_digest,"state":"ACCEPTED","progress":0,
@@ -329,7 +352,9 @@ class Tasks:
         self.records[value["task_id"]]=record;self.idempotency[key]=(value["task_id"],payload_digest)
         try: self._persist()
         except Exception:
-            del self.records[value["task_id"]];del self.idempotency[key]
+            if previous: self.records[value["task_id"]]=previous
+            else:
+                del self.records[value["task_id"]];del self.idempotency[key]
             raise
         return {"accepted":True}
 
@@ -430,8 +455,15 @@ class Tasks:
         if not isinstance(task_type,str) or not _TYPE.fullmatch(task_type) or type(deadline_ms) is not int or not 1<=deadline_ms<=300000 or type(lease_ms) is not int or not 1<=lease_ms<=30000:
             raise MeshError("INVALID_ARGUMENT")
         ids={"task_id":str(uuid.uuid4()),"attempt_id":str(uuid.uuid4()),"generation":0}
+        key=idempotency_key if idempotency_key is not None else ids["task_id"]
+        if not isinstance(key,str) or not 1<=len(key)<=128: raise MeshError("INVALID_ARGUMENT")
+        try:
+            encoded=canonical_json(payload)
+        except (ValueError,UnicodeError) as exc: raise MeshError("INVALID_ARGUMENT") from exc
+        if len(encoded)>65536: raise MeshError("RESOURCE_EXHAUSTED")
+        digest=hashlib.sha256(encoded).hexdigest()
         offer={**ids,"type":task_type,"payload":payload,"deadline_ms":deadline_ms,"lease_ms":min(deadline_ms,lease_ms),
-               "idempotency_key":idempotency_key or ids["task_id"]}
+               "idempotency_key":key}
         if agent_id is not None: offer["agent_id"]=agent_id
         if len(self.owner_records)>=128:
             for key,record in list(self.owner_records.items()):
@@ -439,7 +471,8 @@ class Tasks:
                     del self.owner_records[key]
         if len(self.owner_records)>=128: raise MeshError("RESOURCE_EXHAUSTED")
         self.owner_records[ids["task_id"]]={**ids,"peer":peer,"type":task_type,"state":"CREATED","updated":int(time.time()*1000),
-                                             "lease_ms":offer["lease_ms"],"deadline_at":int(time.time()*1000)+deadline_ms}
+                                             "lease_ms":offer["lease_ms"],"deadline_at":int(time.time()*1000)+deadline_ms,
+                                             "digest":digest,"idempotency_key":key,"agent_id":agent_id}
         try:
             self._persist()
             response=await self.mesh.invoke(peer,"googly-23.tasks.offer",offer,endpoint=endpoint)
@@ -452,3 +485,53 @@ class Tasks:
             self._owner_update(ids["task_id"],{"state":"FAILED","error":"RECOVERY_UNCERTAIN"})
             raise
         return TaskHandle(self,peer,endpoint,ids,task_type)
+
+    async def retry(self,task_id,payload,*,endpoint=None,deadline_ms=10000,lease_ms=30000,allow_ambiguous=False):
+        """Explicit same-worker retry, fenced by a new attempt and generation."""
+        record=self.owner_records.get(task_id)
+        if record is None: raise MeshError("NOT_FOUND")
+        if (record["state"] not in {"FAILED","CANCELLED","EXPIRED"} or record["generation"]>=_MAX_GENERATION or
+                record.get("error")=="RECOVERY_UNCERTAIN" and allow_ambiguous is not True):
+            raise MeshError("CONFLICT")
+        if type(deadline_ms) is not int or not 1<=deadline_ms<=300000 or type(lease_ms) is not int or not 1<=lease_ms<=30000:
+            raise MeshError("INVALID_ARGUMENT")
+        try: encoded=canonical_json(payload)
+        except (ValueError,UnicodeError) as exc: raise MeshError("INVALID_ARGUMENT") from exc
+        if len(encoded)>65536: raise MeshError("RESOURCE_EXHAUSTED")
+        if hashlib.sha256(encoded).hexdigest()!=record.get("digest") or not record.get("idempotency_key"):
+            raise MeshError("CONFLICT")
+        ids={"task_id":task_id,"attempt_id":str(uuid.uuid4()),"generation":record["generation"]+1}
+        offer={**ids,"type":record["type"],"payload":payload,"deadline_ms":deadline_ms,
+               "lease_ms":min(deadline_ms,lease_ms),"idempotency_key":record["idempotency_key"]}
+        if record.get("agent_id") is not None: offer["agent_id"]=record["agent_id"]
+        replacement={**record,**ids,"state":"CREATED","updated":int(time.time()*1000),
+                     "lease_ms":offer["lease_ms"],"deadline_at":int(time.time()*1000)+deadline_ms}
+        for key in ("result","error","progress"): replacement.pop(key,None)
+        self.owner_records[task_id]=replacement
+        try:
+            self._persist()
+        except Exception:
+            self.owner_records[task_id]=record
+            raise
+        try:
+            response=await self.mesh.invoke(record["peer"],"googly-23.tasks.offer",offer,endpoint=endpoint)
+        except MeshError as exc:
+            if exc.code in {"CONFLICT","FORBIDDEN","NOT_FOUND","INVALID_ARGUMENT","BUSY"}:
+                self.owner_records[task_id]=record
+                self._persist()
+            else:
+                self._owner_update(task_id,{"state":"FAILED","error":"RECOVERY_UNCERTAIN"})
+            raise
+        except BaseException:
+            self._owner_update(task_id,{"state":"FAILED","error":"RECOVERY_UNCERTAIN"})
+            raise
+        try:
+            if response!={"accepted":True}: raise MeshError("INVALID_FRAME")
+            self._owner_update(task_id,{"state":"ACCEPTED"})
+            started=await self.mesh.invoke(record["peer"],"googly-23.tasks.start",ids,endpoint=endpoint)
+            if started!={"started":True}: raise MeshError("INVALID_FRAME")
+            self._owner_update(task_id,{"state":"RUNNING"})
+        except BaseException:
+            self._owner_update(task_id,{"state":"FAILED","error":"RECOVERY_UNCERTAIN"})
+            raise
+        return TaskHandle(self,record["peer"],endpoint,ids,record["type"])

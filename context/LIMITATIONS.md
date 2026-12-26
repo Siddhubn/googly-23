@@ -113,8 +113,9 @@ idempotency keys; accepted/running tasks recover as uncertain failures and are
 never automatically replayed. Status polling renews a bounded worker lease.
 The owner journal now preserves completed outcomes and marks in-flight
 attempts uncertain after restart. The default memory mode loses state on
-restart. There is no callback reconciliation, generation increment, automatic
-retry/reassignment, checkpoint or human approval token. Node handlers must
+restart. Explicit same-worker retries are limited to a handler registered
+as idempotent, an identical payload and two higher generations. There is no
+automatic retry/reassignment, checkpoint or human approval token. Node handlers must
 observe AbortSignal for prompt resource release; ignored cancellation can
 hold a handler slot and external effects cannot be rolled back. This is not
 complete distributed task or agent lifecycle conformance.
