@@ -427,3 +427,15 @@ fallback timer clears a pending Node slot after 5.5 seconds because the TLS
 error event does not reliably expose the raw socket's address tuple. Both
 SDKs close pending sockets on shutdown. This is a process-local concurrency
 cap, not a per-source rate limit or a guarantee about the OS accept backlog.
+
+## ADR-046: Bound TCP arrivals by observed source IP before TLS
+
+Each listener applies a process-local token bucket to the accepted socket's
+source address before creating a TLS handshake. The shared initial defaults
+are 64 connection attempts per second, burst 128, and at most 256 tracked
+addresses. A denied socket is closed without a protocol response; no trust
+or application frame is involved. The map evicts the oldest address when
+full and is cleared on listener shutdown. This complements the global
+eight-pending-handshake cap. Multiple devices behind one NAT share a budget;
+source rotation can avoid a bucket but cannot bypass the global cap. These
+limits are not a firewall or network-wide denial-of-service guarantee.

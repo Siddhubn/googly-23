@@ -12,6 +12,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 from .identity import Identity, digest
 from .discovery import Discovery
+from .admission import SourceRateLimiter
 from .wire import encode, read_frame, read_frame_sized, MAX
 
 class MeshError(Exception):
@@ -501,6 +502,7 @@ class Mesh:
         self.active = set()
         self.pending_tls = set()
         self.pending_tls_tasks = set()
+        self.source_limiter = SourceRateLimiter()
         self.seen = OrderedDict()
         self.endpoints = {}
         self.discovery = None
@@ -563,7 +565,10 @@ class Mesh:
     def _incoming_tcp(self, reader, writer):
         # This callback runs during connection_made, before plaintext can be read.
         writer.transport.pause_reading()
-        if len(self.pending_tls) >= 8 or len(self.active) + len(self.pending_tls) >= 32:
+        address = writer.get_extra_info("peername")
+        source = address[0] if address else "unknown"
+        if (not self.source_limiter.allow(source) or len(self.pending_tls) >= 8
+                or len(self.active) + len(self.pending_tls) >= 32):
             writer.close()
             return
         self.pending_tls.add(writer)
@@ -612,6 +617,7 @@ class Mesh:
         return self
     async def close(self):
         self._closed.set()
+        self.source_limiter.sources.clear()
         pending=list(self.connecting.values())
         for task in pending: task.cancel()
         await asyncio.gather(*pending,return_exceptions=True)

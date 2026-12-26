@@ -2,6 +2,7 @@ import * as tls from "node:tls";
 import { constants as cryptoConstants, randomInt } from "node:crypto";
 import { isIP } from "node:net";
 import { Discovery } from "./discovery.js";
+import { SourceRateLimiter } from "./admission.js";
 import { buildManifest, canonicalJson, MAX_MANIFEST_BYTES, manifestDigest, validateManifest, type FileManifest } from "./files.js";
 import { configureInbox as prepareInbox, prepare as prepareFile, storeChunk, commit as commitFile, sourceChunk, inboxName, transferId } from "./file_transfer.js";
 import { createHash, randomUUID, X509Certificate } from "node:crypto";
@@ -428,6 +429,7 @@ export class FileTransfer {
 export class Mesh {
   private server?:tls.Server;
   private pendingHandshakes=new Map<string,{raw:import("node:stream").Duplex;timer:NodeJS.Timeout}>();
+  private sourceLimiter=new SourceRateLimiter();
   private discovery?:Discovery;
   private endpoints=new Map<string,{host:string;port:number}>();
   private readonly lan:boolean;
@@ -502,7 +504,9 @@ export class Mesh {
     s.maxConnections=32;
     s.on("connection",raw=>{
       const key=socketKey(raw);
-      if(pending.size>=8||pending.has(key)){raw.destroy();return;}
+      if(!this.sourceLimiter.allow(raw.remoteAddress??"unknown")||pending.size>=8||pending.has(key)){
+        raw.destroy();return;
+      }
       const timer=setTimeout(()=>{
         if(pending.get(key)?.raw===raw){pending.delete(key);raw.destroy();}
       },5500);
@@ -532,6 +536,7 @@ export class Mesh {
   }
   async close(){
     this.closed=true;
+    this.sourceLimiter.clear();
     for(const entry of this.pendingHandshakes.values()){
       clearTimeout(entry.timer);
       entry.raw.destroy();

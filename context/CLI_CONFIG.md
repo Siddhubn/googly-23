@@ -21,6 +21,7 @@ Precedence: explicit CLI flags or constructor overrides > environment > profile 
 | max_frame / control_frame | 1 MiB / 64 KiB |
 | max_depth / binary_chunk | 32 / 64 KiB |
 | max_connections / pending_handshakes | 32 / 8 |
+| source_connections_per_second / source_connection_burst / max_tracked_sources | 64 / 128 / 256 |
 | max_pending_requests_per_peer / concurrent_handlers | 32 / 8 |
 | per_peer_queue_bytes / global_queue_bytes | 1 MiB / 16 MiB |
 | max_streams_per_peer / stream_window | 4 / 256 KiB |

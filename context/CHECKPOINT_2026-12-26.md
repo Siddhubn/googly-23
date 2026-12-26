@@ -66,4 +66,16 @@ passed, as did Node 21/21 and Python 53 tests (two environment skips).
 Local wheel, sdist and npm tarball builds passed checksum and offline
 artifact smoke checks. See
 [active admission evidence](VERIFICATION_ACTIVE_TLS_ADMISSION_2026-12-26.md).
-Per-source rate limiting and physical platform validation remain open.
+Physical platform validation remains open.
+
+## 2026-12-27 source admission slice
+
+Branch `hardening/source-connection-rate` implements a bounded pre-TLS
+per-source token bucket in both SDKs, with defaults shared in the config
+fixture. Deterministic burst/refill/eviction tests passed in both languages;
+the full local gate passed Node 22/22 and Python 54 tests with two
+environment skips. See
+[source admission evidence](VERIFICATION_SOURCE_ADMISSION_2026-12-27.md).
+Background reconnect/resubscription and physical two-device or alternate-OS
+validation remain open. Preserve `docs/.Rhistory`; do not publish the
+current-source artifacts under the existing public prerelease versions.

@@ -1,6 +1,6 @@
 # Persistent development status
 
-Updated 2026-12-26 UTC. Source includes persistent-session JSON RPC streaming, explicit task reconciliation and fenced retries, bounded explicit reconnect and dedicated file/session isolation. Python and Node development alphas are publicly distributed and predate current source.
+Updated 2026-12-27 UTC. Source includes persistent-session JSON RPC streaming, explicit task reconciliation and fenced retries, bounded explicit reconnect and dedicated file/session isolation. Python and Node development alphas are publicly distributed and predate current source.
 
 ## Current phase
 P0 foundation and P1 messaging slice in progress.
@@ -26,8 +26,10 @@ merged through [PR #3](https://github.com/Siddhubn/googly-23/pull/3) at
   backlog and cap active pre-TLS handshakes at eight. Node caps accepted raw
   clients at 32; Python pauses plaintext reads before TLS upgrade. Both
   listeners close pending connections during shutdown. Real 40-client socket
-  floods and subsequent trusted connections passed locally. A per-source rate
-  limit remains open. See [admission evidence](VERIFICATION_ACTIVE_TLS_ADMISSION_2026-12-26.md).
+  floods and subsequent trusted connections passed locally. A pre-TLS
+  per-source token bucket now admits 64 connections/s with a burst of 128,
+  tracking at most 256 source addresses. See [admission evidence](VERIFICATION_ACTIVE_TLS_ADMISSION_2026-12-26.md)
+  and [source-limit evidence](VERIFICATION_SOURCE_ADMISSION_2026-12-27.md).
 - MD-05 partial: registered RPC and capability listing with per-method grants. Receivers enforce RPC deadlines and an eight-handler admission cap in both SDKs. JSON streaming RPC has pull-driven frame credits, cancellation and per-chunk grant checks. Up to four JSON streams now share a persistent session with concurrent RPC, messages and events in both SDKs; four language pairings passed locally. Schema validation and binary streaming remain pending. See [RPC deadline evidence](VERIFICATION_RPC_DEADLINES_2026-12-23.md), [stream evidence](VERIFICATION_STREAMING_RPC_2026-12-24.md), [session RPC evidence](VERIFICATION_SESSION_RPC_2026-12-25.md) and [session stream evidence](VERIFICATION_SESSION_STREAM_2026-12-25.md).
 - MD-07 partial: authenticated standalone capability advertisement, prefix filtering, availability and bounded metadata/list size in both SDKs. Four language pairings passed locally. See [capability evidence](VERIFICATION_CAPABILITIES_2026-12-23.md).
 - MD-06 partial: deterministic bounded manifests and Linux receiver-approved,
@@ -134,7 +136,7 @@ See [plain-language video evidence](VERIFICATION_PLAIN_LANGUAGE_VIDEO_2026-12-23
 
 ## Next actions
 1. Test DNS-SD on a physical private IPv4 LAN with two devices and across OS interfaces.
-2. Finish per-source admission, background reconnect and resubscription lifecycle.
+2. Finish background reconnect and resubscription lifecycle.
 3. Complete remaining file race/platform validation and cross-language security tests.
 
 ## Public distribution
