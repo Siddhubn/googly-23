@@ -489,8 +489,10 @@ export class Mesh {
       socket.setTimeout(15000,()=>socket.destroy());
       void this.accept(socket).catch(()=>{}).finally(()=>socket.destroy());
     });
+    // Count TCP clients before TLS authentication, including slow handshakes.
+    s.maxConnections=32;
     s.on("tlsClientError",()=>{});
-    await new Promise<void>((resolve,reject)=>{s.once("error",reject);s.listen(this.port,this.host,()=>{s.removeListener("error",reject);resolve();});});
+    await new Promise<void>((resolve,reject)=>{s.once("error",reject);s.listen({port:this.port,host:this.host,backlog:8},()=>{s.removeListener("error",reject);resolve();});});
     this.server=s; this.port=(s.address() as import("node:net").AddressInfo).port;
     this.closed=false;
     if(this.lan){

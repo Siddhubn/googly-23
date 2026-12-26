@@ -16,3 +16,12 @@ reconnect, file transfer/session lifecycle decisions, durable task callback
 replay and safe reassignment/approval policy. Physical two-device LAN and
 macOS/Windows/ARM64 tests require those environments. Do not mark the PRD or
 context pack complete until their gates are actually met.
+
+## Later core admission slice
+
+After the retry merge, both listeners request an eight-entry TCP backlog;
+Node caps raw accepted TCP connections at 32 before TLS. A 40-client raw
+socket test and the full Node 21/21, Python 50-test package gate passed.
+See [admission evidence](VERIFICATION_TCP_ADMISSION_2026-12-26.md). The
+stricter eight-active-handshake limit still needs a dedicated admission
+mechanism in both runtimes.

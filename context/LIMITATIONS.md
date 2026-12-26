@@ -154,3 +154,8 @@ On 2026-12-25 the active Wi-Fi address was private (10.50.0.175/24), and a
 same-host Python/Node test bound that interface and exchanged messages and
 DNS-SD hints. This exercises the Wi-Fi interface path but not a second device,
 physical multicast propagation, client isolation or firewall behavior.
+Both SDK listeners now request an eight-entry TCP backlog. Node caps raw
+accepted TCP clients at 32, including unauthenticated handshakes. The kernel
+backlog is not a strict cap on active TLS handshakes, and Python's 32-connection
+check runs after TLS authentication. The specified eight-active-handshake
+limit and per-source rate limit remain open.

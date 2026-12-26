@@ -379,3 +379,13 @@ an ambiguous transport failure fences the new attempt as uncertain. A
 recovered uncertain owner must opt in explicitly if it cannot reconcile.
 This does not claim exactly-once effects or make a remote handler safe by
 itself. There is no automatic retry or reassignment to a different worker.
+
+## ADR-042: Bound raw TCP admission without changing TLS verification
+
+Both SDK listeners request an eight-entry OS TCP backlog. Node's TLS server
+also caps accepted raw connections at 32 before authentication, so stalled
+TLS handshakes count against the connection ceiling. Existing five-second
+handshake timeouts, mutual TLS and post-handshake authorization remain. A
+backlog is not an eight-active-handshake semaphore, and Python's application
+connection cap still begins after TLS establishment. A separate transport
+admission design is required for that stricter limit.
