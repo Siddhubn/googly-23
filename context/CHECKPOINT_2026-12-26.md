@@ -41,14 +41,14 @@ test passed both directions. See [reconnect evidence](VERIFICATION_BOUNDED_RECON
 
 ## Current main at this checkpoint
 
-`main` reached merge commit `2270299` through PRs #38–#42. The latest source
-gate passed Node 21/21 and Python 52 tests with two environment skips. Fresh
-wheel, sdist and npm tarball installs from local artifacts passed import
-checks. The only working-tree item left outside Git is the user-owned
-`docs/.Rhistory`.
+`main` reached merge commit `285dd3a` through PR #44. The latest source
+gate passed Node 21/21 and Python 53 tests with two environment skips. Fresh
+wheel and sdist installs and a local npm tarball install with a prepopulated
+dependency tree passed import and CLI checks. The only working-tree item
+left outside Git is the user-owned `docs/.Rhistory`.
 
-The project is not PRD complete. The highest-priority open core gates are a
-strict eight-active-TLS-handshake cap, background session reconnect and
+The project is not PRD complete. The highest-priority open core gates are
+per-source rate limiting, background session reconnect and
 resubscription, file race and cross-platform validation, independent security
 and performance evidence, and release readiness. Optional modules still
 need the policy and recovery work listed in `STATUS.md` and `LIMITATIONS.md`.
@@ -57,7 +57,7 @@ from this Linux host. No current-source package was published.
 
 ## Active TLS admission follow-up
 
-The next branch, `hardening/active-tls-handshake-cap`, adds a strict
+PR #44 adds a strict
 eight-pending-handshake process cap before TLS completes in both SDKs.
 Python pauses accepted TCP reads before the TLS upgrade; Node counts raw
 TCP sockets before its secure callback. Both listeners close stalled
