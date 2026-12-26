@@ -54,3 +54,16 @@ and performance evidence, and release readiness. Optional modules still
 need the policy and recovery work listed in `STATUS.md` and `LIMITATIONS.md`.
 Two-device physical LAN and macOS/Windows/ARM64 execution cannot be claimed
 from this Linux host. No current-source package was published.
+
+## Active TLS admission follow-up
+
+The next branch, `hardening/active-tls-handshake-cap`, adds a strict
+eight-pending-handshake process cap before TLS completes in both SDKs.
+Python pauses accepted TCP reads before the TLS upgrade; Node counts raw
+TCP sockets before its secure callback. Both listeners close stalled
+handshakes during shutdown. The 40-client flood and trusted recovery tests
+passed, as did Node 21/21 and Python 53 tests (two environment skips).
+Local wheel, sdist and npm tarball builds passed checksum and offline
+artifact smoke checks. See
+[active admission evidence](VERIFICATION_ACTIVE_TLS_ADMISSION_2026-12-26.md).
+Per-source rate limiting and physical platform validation remain open.

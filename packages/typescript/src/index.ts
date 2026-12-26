@@ -427,6 +427,7 @@ export class FileTransfer {
 }
 export class Mesh {
   private server?:tls.Server;
+  private pendingHandshakes=new Map<string,{raw:import("node:stream").Duplex;timer:NodeJS.Timeout}>();
   private discovery?:Discovery;
   private endpoints=new Map<string,{host:string;port:number}>();
   private readonly lan:boolean;
@@ -483,7 +484,15 @@ export class Mesh {
   private refresh(){this.server?.setSecureContext(this.options());}
   async start(){
     if(this.server) return this;
+    const pending=this.pendingHandshakes;
+    const socketKey=(socket:{remoteAddress?:string;remotePort?:number;localAddress?:string;localPort?:number})=>
+      JSON.stringify([socket.remoteAddress,socket.remotePort,socket.localAddress,socket.localPort]);
+    const releasePending=(socket:{remoteAddress?:string;remotePort?:number;localAddress?:string;localPort?:number})=>{
+      const key=socketKey(socket),entry=pending.get(key);
+      if(entry){clearTimeout(entry.timer);pending.delete(key);}
+    };
     const s=tls.createServer({...this.options(),requestCert:true,handshakeTimeout:5000},socket=>{
+      releasePending(socket);
       if(this.sockets.size>=32){socket.destroy();return;}
       this.sockets.add(socket); socket.on("error",()=>{}); socket.once("close",()=>this.sockets.delete(socket));
       socket.setTimeout(15000,()=>socket.destroy());
@@ -491,7 +500,15 @@ export class Mesh {
     });
     // Count TCP clients before TLS authentication, including slow handshakes.
     s.maxConnections=32;
-    s.on("tlsClientError",()=>{});
+    s.on("connection",raw=>{
+      const key=socketKey(raw);
+      if(pending.size>=8||pending.has(key)){raw.destroy();return;}
+      const timer=setTimeout(()=>{
+        if(pending.get(key)?.raw===raw){pending.delete(key);raw.destroy();}
+      },5500);
+      pending.set(key,{raw,timer});
+    });
+    s.on("tlsClientError",(_error,socket)=>releasePending(socket));
     await new Promise<void>((resolve,reject)=>{s.once("error",reject);s.listen({port:this.port,host:this.host,backlog:8},()=>{s.removeListener("error",reject);resolve();});});
     this.server=s; this.port=(s.address() as import("node:net").AddressInfo).port;
     this.closed=false;
@@ -515,6 +532,11 @@ export class Mesh {
   }
   async close(){
     this.closed=true;
+    for(const entry of this.pendingHandshakes.values()){
+      clearTimeout(entry.timer);
+      entry.raw.destroy();
+    }
+    this.pendingHandshakes.clear();
     for(const pending of this.connecting.values())void pending.then(session=>session.abort(),()=>{});
     for(const wake of this.messageWaiters)wake();
     this.messageWaiters.clear();
