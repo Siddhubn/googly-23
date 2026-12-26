@@ -63,6 +63,47 @@ class Wire(unittest.TestCase):
                         decode(raw)
 
 class Interop(unittest.IsolatedAsyncioTestCase):
+    async def test_python_listener_caps_stalled_tls_handshakes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            server=await Mesh(Path(tmp)/"server").start()
+            clients=[]
+            peer=None
+            try:
+                async def open_raw():
+                    try:
+                        reader,writer=await asyncio.wait_for(
+                            asyncio.open_connection("127.0.0.1",server.port),1)
+                        clients.append(writer)
+                    except (OSError,TimeoutError):
+                        pass
+                await asyncio.gather(*(open_raw() for _ in range(40)))
+                await asyncio.sleep(.05)
+                self.assertLessEqual(len(server.pending_tls),8)
+                self.assertGreater(len(server.pending_tls),0)
+                for writer in clients:
+                    writer.close()
+                await asyncio.gather(*(writer.wait_closed() for writer in clients),return_exceptions=True)
+                await asyncio.sleep(.1)
+                self.assertEqual(len(server.pending_tls),0)
+                peer=await Mesh(Path(tmp)/"peer").start()
+                server_invite=server.export_invitation()
+                peer_invite=peer.export_invitation()
+                server.pair(peer_invite,verified_fingerprint=peer_invite["cert_sha256"])
+                peer.pair(server_invite,verified_fingerprint=server_invite["cert_sha256"])
+                await peer.connect(server.id,endpoint=("127.0.0.1",server.port))
+                _,stalled=await asyncio.open_connection("127.0.0.1",server.port)
+                clients.append(stalled)
+                await asyncio.sleep(.05)
+                self.assertEqual(len(server.pending_tls),1)
+                await asyncio.wait_for(server.close(),1)
+                self.assertEqual(len(server.pending_tls),0)
+            finally:
+                for writer in clients:
+                    writer.close()
+                if peer:
+                    await peer.close()
+                await server.close()
+
     async def test_bounded_reconnect_after_peer_restart_in_both_directions(self):
         with tempfile.TemporaryDirectory() as tmp:
             python_path=Path(tmp)/"python";node_path=Path(tmp)/"node"

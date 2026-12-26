@@ -413,3 +413,17 @@ validation run afresh on every attempt; authorization and protocol failures
 are not retried. This retries only session establishment, never a message,
 RPC, file chunk or task whose prior outcome might be unknown. Explicit
 reconnect does not turn on background reconnection or resubscription.
+
+## ADR-045: Cap pre-TLS handshakes at the listener
+
+Each listener admits at most eight connections that have not completed TLS.
+Python accepts plain TCP with a synchronous callback that pauses reading
+before any application data can enter the stream buffer, then upgrades that
+writer to server-side TLS with the existing five-second timeout. Only the
+upgraded writer enters the existing peer certificate, ALPN, exact pin and
+HELLO checks. Node counts raw TCP connections on the TLS server's connection
+event and destroys excess sockets before the secure-connection callback. A
+fallback timer clears a pending Node slot after 5.5 seconds because the TLS
+error event does not reliably expose the raw socket's address tuple. Both
+SDKs close pending sockets on shutdown. This is a process-local concurrency
+cap, not a per-source rate limit or a guarantee about the OS accept backlog.

@@ -499,6 +499,8 @@ class Mesh:
         self.rpc_stream_handlers = {}
         self.active_handlers = 0
         self.active = set()
+        self.pending_tls = set()
+        self.pending_tls_tasks = set()
         self.seen = OrderedDict()
         self.endpoints = {}
         self.discovery = None
@@ -548,9 +550,35 @@ class Mesh:
             writer.close()
         if self.server:
             self.server.close()
+            await self._close_pending_tls()
             await self.server.wait_closed()
             self.server = None
             await self.start()
+    async def _close_pending_tls(self):
+        for writer in list(self.pending_tls):
+            writer.close()
+        for task in list(self.pending_tls_tasks):
+            task.cancel()
+        await asyncio.gather(*list(self.pending_tls_tasks), return_exceptions=True)
+    def _incoming_tcp(self, reader, writer):
+        # This callback runs during connection_made, before plaintext can be read.
+        writer.transport.pause_reading()
+        if len(self.pending_tls) >= 8 or len(self.active) + len(self.pending_tls) >= 32:
+            writer.close()
+            return
+        self.pending_tls.add(writer)
+        task = asyncio.create_task(self._accept_tls(reader, writer))
+        self.pending_tls_tasks.add(task)
+        task.add_done_callback(self.pending_tls_tasks.discard)
+    async def _accept_tls(self, reader, writer):
+        try:
+            await writer.start_tls(self.server_context, ssl_handshake_timeout=5)
+        except (OSError, ssl.SSLError, asyncio.TimeoutError):
+            writer.close()
+        finally:
+            self.pending_tls.discard(writer)
+        if not writer.is_closing():
+            await self._accept(reader, writer)
     def _context(self, server):
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER if server else ssl.PROTOCOL_TLS_CLIENT)
         ctx.minimum_version = ctx.maximum_version = ssl.TLSVersion.TLSv1_3
@@ -569,8 +597,8 @@ class Mesh:
     async def start(self):
         if not self.server:
             self.server_context = self._context(True)
-            self.server = await asyncio.start_server(self._accept, self.host, self.port,
-                ssl=self.server_context, ssl_handshake_timeout=5, limit=MAX+4,
+            self.server = await asyncio.start_server(self._incoming_tcp, self.host, self.port,
+                limit=MAX+4,
                 backlog=8, start_serving=True)
             self.port = self.server.sockets[0].getsockname()[1]
             self._closed.clear()
@@ -593,6 +621,7 @@ class Mesh:
             self.discovery = None
         if self.server:
             self.server.close()
+        await self._close_pending_tls()
         for w in list(self.active):
             w.close()
         await asyncio.gather(*(w.wait_closed() for w in list(self.active)), return_exceptions=True)
