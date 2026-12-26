@@ -39,5 +39,9 @@ lost; the caller must decide whether retry is safe. PING/PONG continues during
 long RPC calls. Session disconnect fails pending requests and ends subscriptions.
 Event queues hold at most 32 items; an overloaded or malformed stream closes
 the session. Up to four JSON streams share a session, with one pending DATA
-frame per stream and pull-driven credit. Files still use dedicated authenticated connections. Published
+frame per stream and pull-driven credit. Files use dedicated authenticated
+connections, so receiver approval and bulk file I/O do not occupy the
+session reader. They use the same pairing, pinning and file grants. A
+cross-language test held an offer pending while session RPC, messaging and
+PING continued. Published
 package alphas predate this API.

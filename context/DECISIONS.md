@@ -389,3 +389,17 @@ handshake timeouts, mutual TLS and post-handshake authorization remain. A
 backlog is not an eight-active-handshake semaphore, and Python's application
 connection cap still begins after TLS establishment. A separate transport
 admission design is required for that stricter limit.
+
+## ADR-043: Keep file transfers on dedicated authenticated TLS connections
+
+The `files:1` exchange starts with FILE_OFFER and owns a credit-controlled
+chunk/commit sequence. Existing persistent sessions multiplex message, RPC,
+event and JSON stream frames. For v1, file transfer keeps a separate mutual
+TLS connection with the same certificate pin and grant checks. This isolates
+bulk disk I/O and receiver acceptance pauses from session control traffic
+without inventing a new file substream contract. A cross-language test held
+a Node-to-Python FILE_OFFER pending on receiver approval while Python used its
+session for RPC, acknowledged messaging and PING, then completed transfers
+in both directions. Session file multiplexing is therefore not a core gate
+for v1; resumability, quota and physical platform tests remain separate file
+gates. The dedicated connection counts toward the existing connection cap.

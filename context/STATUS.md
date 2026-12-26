@@ -40,6 +40,9 @@ merged through [PR #3](https://github.com/Siddhubn/googly-23/pull/3) at
   [page evidence](VERIFICATION_FILE_PAGES_2026-12-24.md). Aggregate storage
   accounting now includes committed trees and staged reservations across
   configured inboxes. See [quota evidence](VERIFICATION_AGGREGATE_QUOTA_2026-12-25.md).
+  Dedicated mutual-TLS file transfer now has a cross-language test proving
+  that pending file acceptance does not block session RPC, messages or PING.
+  See [isolation evidence](VERIFICATION_FILE_SESSION_ISOLATION_2026-12-26.md).
   Platform validation remains pending.
 - 13 local source capabilities are exercised in matching Python and Node quickstarts. The numbered demos cover local identities/invitations/pairing/grants, mutual TLS, JSON/binary messaging and receipt, request/reply, authenticated capability listing, registered RPC, and local manifest hashing. This does not imply LAN testing or file transfer.
 - MD-03 partial: JSON/binary messages, ACK, bounded inbox, in-memory dedup,
@@ -126,8 +129,8 @@ See [plain-language video evidence](VERIFICATION_PLAIN_LANGUAGE_VIDEO_2026-12-23
 
 ## Next actions
 1. Test DNS-SD on a physical private IPv4 LAN with two devices and across OS interfaces.
-2. Extend persistent sessions to files; finish bounded handshake admission and reconnect lifecycle.
-3. Complete streaming/file session lifecycle and remaining file race/platform validation, with cross-language security tests.
+2. Finish bounded active-handshake admission and reconnect lifecycle.
+3. Complete remaining file race/platform validation and cross-language security tests.
 
 ## Public distribution
 
