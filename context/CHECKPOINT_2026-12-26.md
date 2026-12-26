@@ -38,3 +38,19 @@ in both directions. See [isolation evidence](VERIFICATION_FILE_SESSION_ISOLATION
 Both SDKs retry only connection establishment on explicit `reconnect`, at
 most five attempts within the caller timeout. A real cross-language restart
 test passed both directions. See [reconnect evidence](VERIFICATION_BOUNDED_RECONNECT_2026-12-26.md).
+
+## Current main at this checkpoint
+
+`main` reached merge commit `2270299` through PRs #38–#42. The latest source
+gate passed Node 21/21 and Python 52 tests with two environment skips. Fresh
+wheel, sdist and npm tarball installs from local artifacts passed import
+checks. The only working-tree item left outside Git is the user-owned
+`docs/.Rhistory`.
+
+The project is not PRD complete. The highest-priority open core gates are a
+strict eight-active-TLS-handshake cap, background session reconnect and
+resubscription, file race and cross-platform validation, independent security
+and performance evidence, and release readiness. Optional modules still
+need the policy and recovery work listed in `STATUS.md` and `LIMITATIONS.md`.
+Two-device physical LAN and macOS/Windows/ARM64 execution cannot be claimed
+from this Linux host. No current-source package was published.
