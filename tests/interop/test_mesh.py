@@ -61,6 +61,32 @@ class Wire(unittest.TestCase):
                         decode(raw)
 
 class Interop(unittest.IsolatedAsyncioTestCase):
+    async def test_repeated_session_connect_close_releases_resources(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            python_peer=await Mesh(Path(tmp)/"python").start()
+            node_peer=await Node().start(Path(tmp)/"node")
+            try:
+                invitation=node_peer.info["invite"]
+                python_peer.pair(invitation,verified_fingerprint=invitation["cert_sha256"])
+                await node_peer.cmd(op="pair",invite=python_peer.export_invitation(),grants=[])
+                for _ in range(100):
+                    await python_peer.connect(node_peer.id,endpoint=("127.0.0.1",node_peer.port))
+                    await python_peer.disconnect(node_peer.id)
+                    await node_peer.cmd(op="connect",peer=python_peer.id,
+                                        endpoint={"host":"127.0.0.1","port":python_peer.port})
+                    await node_peer.cmd(op="disconnect",peer=python_peer.id)
+                for _ in range(100):
+                    if (not python_peer.active and not python_peer.inbound_sessions and
+                            await node_peer.cmd(op="sessionCount")==0 and await node_peer.cmd(op="socketCount")==0):
+                        break
+                    await asyncio.sleep(.02)
+                self.assertFalse(python_peer.active)
+                self.assertFalse(python_peer.inbound_sessions)
+                self.assertEqual(await node_peer.cmd(op="sessionCount"),0)
+                self.assertEqual(await node_peer.cmd(op="socketCount"),0)
+            finally:
+                await asyncio.gather(python_peer.close(),node_peer.close())
+
     async def test_close_with_live_bidirectional_sessions(self):
         with tempfile.TemporaryDirectory() as tmp:
             python_peer=await Mesh(Path(tmp)/"python").start()

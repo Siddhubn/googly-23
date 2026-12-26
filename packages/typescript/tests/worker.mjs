@@ -61,6 +61,7 @@ for await (const line of readline.createInterface({input:process.stdin})) {
     else if(c.op==='reconnect') {await mesh.reconnect(c.peer,c.endpoint);result=true;}
     else if(c.op==='ping') {await mesh.sessions.get(c.peer).ping();result=true;}
     else if(c.op==='sessionCount') result=mesh.inboundSessions.size;
+    else if(c.op==='socketCount') result=mesh.sockets.size;
     else if(c.op==='discover') result=await mesh.discover({timeoutMs:c.timeoutMs??1000});
     else if(c.op==='grant') {await mesh.grant(c.peer,c.grants);result=true;}
     else if(c.op==='configureInbox') {await mesh.configureInbox(c.name,c.root,()=>true);result=true;}

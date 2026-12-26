@@ -51,7 +51,9 @@ merged through [PR #3](https://github.com/Siddhubn/googly-23/pull/3) at
   connects coalesce and explicit disconnect/reconnect is available. See
   [session evidence](VERIFICATION_SESSIONS_2026-12-24.md) and
   [reconnect evidence](VERIFICATION_SESSION_RECONNECT_2026-12-24.md), plus
-  [event session evidence](VERIFICATION_SESSION_EVENTS_2026-12-25.md).
+  [event session evidence](VERIFICATION_SESSION_EVENTS_2026-12-25.md). A
+  100-cycle two-direction loopback session cleanup test passed; see
+  [stress evidence](VERIFICATION_SESSION_STRESS_2026-12-26.md).
 - MD-04 partial: exact-topic subscriptions and best-effort event delivery over
   mutual TLS in both SDKs. Four language pairings, denial and grant removal
   passed locally. Closing an idle subscription now sends UNSUBSCRIBE and waits
