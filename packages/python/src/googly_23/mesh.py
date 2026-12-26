@@ -569,7 +569,8 @@ class Mesh:
         if not self.server:
             self.server_context = self._context(True)
             self.server = await asyncio.start_server(self._accept, self.host, self.port,
-                ssl=self.server_context, ssl_handshake_timeout=5, limit=MAX+4, start_serving=True)
+                ssl=self.server_context, ssl_handshake_timeout=5, limit=MAX+4,
+                backlog=8, start_serving=True)
             self.port = self.server.sockets[0].getsockname()[1]
             self._closed.clear()
             if self.lan:
