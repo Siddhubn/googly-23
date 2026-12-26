@@ -1,5 +1,5 @@
 import * as tls from "node:tls";
-import { constants as cryptoConstants } from "node:crypto";
+import { constants as cryptoConstants, randomInt } from "node:crypto";
 import { isIP } from "node:net";
 import { Discovery } from "./discovery.js";
 import { buildManifest, canonicalJson, MAX_MANIFEST_BYTES, manifestDigest, validateManifest, type FileManifest } from "./files.js";
@@ -576,7 +576,24 @@ export class Mesh {
     await this.sessions.get(peer)?.close();
   }
   async reconnect(peer:string,endpoint?:{host:string;port:number},timeoutMs=10000){
-    await this.disconnect(peer);return this.connect(peer,endpoint,timeoutMs);
+    if(!Number.isSafeInteger(timeoutMs)||timeoutMs<1||timeoutMs>120000)throw new MeshError("INVALID_ARGUMENT");
+    await this.disconnect(peer);
+    const deadline=Date.now()+timeoutMs;
+    for(let attempt=0;attempt<5;attempt++){
+      const remaining=deadline-Date.now();
+      if(remaining<=0)throw new MeshError("TIMEOUT",true);
+      try{return await this.connect(peer,endpoint,remaining);}
+      catch(error){
+        const code=(error as NodeJS.ErrnoException)?.code;
+        if(!["ECONNREFUSED","ECONNRESET","ETIMEDOUT","EHOSTUNREACH","ENETUNREACH"].includes(code??"")&&
+          !(error instanceof Error&&error.message==="timeout"))throw error;
+        if(attempt===4)throw new MeshError("UNAVAILABLE",true);
+        const delay=Math.min(10000,250*2**attempt)*(.75+randomInt(501)/1000);
+        if(Date.now()+delay>=deadline)throw new MeshError("TIMEOUT",true);
+        await new Promise(resolve=>setTimeout(resolve,delay));
+      }
+    }
+    throw new MeshError("UNAVAILABLE",true);
   }
   private async openSession(peer:string,endpoint?:{host:string;port:number},timeoutMs=10000):Promise<MessageSession>{
     if(!this.allowedPeer(peer))throw new MeshError("UNAUTHENTICATED");

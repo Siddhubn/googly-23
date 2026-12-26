@@ -34,7 +34,9 @@ await mesh.disconnect(peerId);
 const reopened = await mesh.reconnect(peerId, { host, port });
 ```
 
-Reconnect is explicit. The SDK does not replay an operation whose reply was
+Reconnect is explicit. It makes at most five connection attempts within the
+supplied timeout, with bounded backoff for transient transport failure.
+Authentication and protocol errors stop immediately. The SDK does not replay an operation whose reply was
 lost; the caller must decide whether retry is safe. PING/PONG continues during
 long RPC calls. Session disconnect fails pending requests and ends subscriptions.
 Event queues hold at most 32 items; an overloaded or malformed stream closes

@@ -6,6 +6,7 @@ import uuid
 import re
 import json
 import copy
+import secrets
 from collections import OrderedDict
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
@@ -679,8 +680,23 @@ class Mesh:
         if session:
             await session.close()
     async def reconnect(self, peer, *, endpoint=None, timeout=10):
+        if type(timeout) not in (int,float) or not 0<timeout<=120:
+            raise MeshError("INVALID_ARGUMENT")
         await self.disconnect(peer)
-        return await self.connect(peer,endpoint=endpoint,timeout=timeout)
+        loop=asyncio.get_running_loop()
+        deadline=loop.time()+timeout
+        for attempt in range(5):
+            remaining=deadline-loop.time()
+            if remaining<=0: raise MeshError("TIMEOUT",True)
+            try:
+                return await self.connect(peer,endpoint=endpoint,timeout=remaining)
+            except OSError as exc:
+                if isinstance(exc,ssl.SSLError): raise
+                if attempt==4: raise MeshError("UNAVAILABLE",True) from exc
+                delay=min(10,.25*2**attempt)*(.75+secrets.randbelow(501)/1000)
+                if loop.time()+delay>=deadline: raise MeshError("TIMEOUT",True) from exc
+                await asyncio.sleep(delay)
+        raise MeshError("UNAVAILABLE",True)
     async def _connect_new(self, peer, *, endpoint=None, timeout=10):
         if peer not in self.identity.trust or self.identity.trust[peer]["blocked"]:
             raise MeshError("UNAUTHENTICATED")

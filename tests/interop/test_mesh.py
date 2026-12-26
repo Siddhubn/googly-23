@@ -23,10 +23,12 @@ GRANTS = ["message.receive", "message.request", "capability.list", "rpc.invoke:t
           "rpc.invoke:test.slow", "event.subscribe:orders.created", "event.receive:orders.created"]
 
 class Node:
-    async def start(self, path, host=None):
+    async def start(self, path, host=None, port=None):
         env=os.environ.copy()
         if host:
             env["GOOGLY23_TEST_HOST"]=host
+        if port is not None:
+            env["GOOGLY23_TEST_PORT"]=str(port)
         self.proc = await asyncio.create_subprocess_exec("node", str(ROOT/"packages/typescript/tests/worker.mjs"), str(path),
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, env=env)
         self.info = json.loads(await self.proc.stdout.readline())
@@ -61,6 +63,52 @@ class Wire(unittest.TestCase):
                         decode(raw)
 
 class Interop(unittest.IsolatedAsyncioTestCase):
+    async def test_bounded_reconnect_after_peer_restart_in_both_directions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            python_path=Path(tmp)/"python";node_path=Path(tmp)/"node"
+            python_peer=await Mesh(python_path).start()
+            node_peer=await Node().start(node_path)
+            try:
+                invitation=node_peer.info["invite"]
+                python_peer.pair(invitation,verified_fingerprint=invitation["cert_sha256"],grants=["message.receive"])
+                await node_peer.cmd(op="pair",invite=python_peer.export_invitation(),grants=["message.receive"])
+                node_id,node_port=node_peer.id,node_peer.port
+                python_id,python_port=python_peer.id,python_peer.port
+                await python_peer.connect(node_id,endpoint=("127.0.0.1",node_port))
+                await node_peer.cmd(op="connect",peer=python_id,endpoint={"host":"127.0.0.1","port":python_port})
+
+                await node_peer.close()
+                reopening=asyncio.create_task(python_peer.reconnect(node_id,
+                    endpoint=("127.0.0.1",node_port),timeout=3))
+                await asyncio.sleep(.4)
+                node_peer=await Node().start(node_path,port=node_port)
+                self.assertEqual(node_peer.id,node_id)
+                await asyncio.wait_for(reopening,3)
+                self.assertEqual(await python_peer.send(node_id,"after Node restart"),{"status":"accepted"})
+                self.assertEqual((await node_peer.cmd(op="receive"))["value"],"after Node restart")
+
+                await python_peer.close()
+                reopening=asyncio.create_task(node_peer.cmd(op="reconnect",peer=python_id,
+                    endpoint={"host":"127.0.0.1","port":python_port},timeoutMs=3000))
+                await asyncio.sleep(.4)
+                python_peer=await Mesh(python_path,port=python_port).start()
+                self.assertEqual(python_peer.id,python_id)
+                self.assertTrue(await asyncio.wait_for(reopening,3))
+                self.assertEqual(await node_peer.cmd(op="send",peer=python_id,value="after Python restart",
+                    endpoint={"host":"127.0.0.1","port":python_port}),{"status":"accepted"})
+                self.assertEqual((await python_peer.inbox.get())[1],"after Python restart")
+
+                self.assertTrue(await node_peer.cmd(op="revoke",peer=python_id))
+                denied_node=await node_peer.cmd(op="reconnect",peer=python_id,
+                    endpoint={"host":"127.0.0.1","port":python_port},timeoutMs=3000)
+                self.assertEqual(denied_node["error"],"UNAUTHENTICATED")
+                await python_peer.revoke(node_id)
+                with self.assertRaises(MeshError) as denied:
+                    await python_peer.reconnect(node_id,endpoint=("127.0.0.1",node_port),timeout=3)
+                self.assertEqual(denied.exception.code,"UNAUTHENTICATED")
+            finally:
+                await asyncio.gather(python_peer.close(),node_peer.close())
+
     async def test_idempotent_retry_generation_cross_language(self):
         task_grants=["rpc.invoke:googly-23.tasks.offer","rpc.invoke:googly-23.tasks.start",
                      "rpc.invoke:googly-23.tasks.status","rpc.invoke:googly-23.tasks.complete",

@@ -61,6 +61,9 @@ merged through [PR #3](https://github.com/Siddhubn/googly-23/pull/3) at
   [event session evidence](VERIFICATION_SESSION_EVENTS_2026-12-25.md). A
   100-cycle two-direction loopback session cleanup test passed; see
   [stress evidence](VERIFICATION_SESSION_STRESS_2026-12-26.md).
+  Explicit reconnect now retries only connection setup, up to five attempts
+  within the caller deadline. Real Python and Node peer restarts passed;
+  see [bounded reconnect evidence](VERIFICATION_BOUNDED_RECONNECT_2026-12-26.md).
 - MD-04 partial: exact-topic subscriptions and best-effort event delivery over
   mutual TLS in both SDKs. Four language pairings, denial and grant removal
   passed locally. Closing an idle subscription now sends UNSUBSCRIBE and waits
@@ -129,7 +132,7 @@ See [plain-language video evidence](VERIFICATION_PLAIN_LANGUAGE_VIDEO_2026-12-23
 
 ## Next actions
 1. Test DNS-SD on a physical private IPv4 LAN with two devices and across OS interfaces.
-2. Finish bounded active-handshake admission and reconnect lifecycle.
+2. Finish bounded active-handshake admission, background reconnect and resubscription lifecycle.
 3. Complete remaining file race/platform validation and cross-language security tests.
 
 ## Public distribution
