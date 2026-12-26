@@ -1,6 +1,6 @@
 # Persistent development status
 
-Updated 2026-12-25 UTC. Source includes persistent-session JSON RPC streaming and explicit task reconciliation. Python and Node development alphas are publicly distributed and predate current source.
+Updated 2026-12-26 UTC. Source includes persistent-session JSON RPC streaming, explicit task reconciliation and fenced retries, bounded explicit reconnect and dedicated file/session isolation. Python and Node development alphas are publicly distributed and predate current source.
 
 ## Current phase
 P0 foundation and P1 messaging slice in progress.
