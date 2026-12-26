@@ -167,6 +167,8 @@ handshakes at eight. Node caps raw accepted TCP clients at 32; Python's
 established-connection check runs after TLS. The kernel may queue additional
 TCP connections. A Node handshake that fails before TLS can retain its
 pending slot until the 5.5-second fallback timer; Python releases its slot
-when the upgrade task ends. A per-source rate limit remains open. Neither
-this local cap nor same-host tests establishes physical LAN or alternate-OS
-behavior.
+when the upgrade task ends. A bounded per-source TCP token bucket now runs
+before TLS. It uses the observed source IP, so clients behind the same NAT
+share a budget and rotating source addresses can evade one bucket; the
+global pending-handshake cap remains. Neither local limit nor same-host
+tests establishes physical LAN or alternate-OS behavior.
