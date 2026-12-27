@@ -40,7 +40,10 @@ loop never replays it. Topic subscriptions are best effort and events during
 the outage are not retained. The callback receives events only after the new
 subscription is acknowledged. A revoked peer or denied subscription stops
 maintenance. Call `close()` to stop background attempts and close the
-maintained session. A callback error stops maintenance.
+maintained session. A callback error stops maintenance. Failed reconnect
+cycles use capped exponential backoff with jitter. Node stops waiting when
+the handle closes; a connection attempt already in progress can finish by
+its deadline, and any late session is closed without subscribing.
 
 This API is present in current source builds. The public development alphas
 predate it. Physical two-device LAN and alternate-platform validation remain

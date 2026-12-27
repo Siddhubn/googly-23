@@ -453,3 +453,14 @@ the supervisor; temporary transport failures retry through the bounded
 explicit reconnect routine. Closing the handle stops attempts and closes its
 session. Existing one-shot subscriptions and explicit reconnect semantics
 remain available. This introduces no new wire frame.
+
+## ADR-048: Stop maintenance promptly during outages
+
+The maintained-session supervisor uses capped exponential backoff with
+jitter between failed connection cycles, resetting after a successful TLS
+session. Python cancels its asyncio task and pending connect directly. Node
+lets the handle stop waiting immediately, while the in-progress bounded
+connection attempt retains its own deadline; any late successful session is
+closed without subscribing or replaying application operations. The delayed
+attempt is a documented residual resource cost. Closing an active handle
+closes its owned session. This changes local lifecycle only, not the wire.

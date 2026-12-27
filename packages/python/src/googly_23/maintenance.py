@@ -1,6 +1,7 @@
 """Opt-in background session recovery and event resubscription."""
 import asyncio
 import inspect
+import secrets
 
 
 class MaintainedSession:
@@ -46,14 +47,17 @@ class MaintainedSession:
     async def _run(self):
         from .mesh import MeshError
         reconnect = False
+        failures = 0
         try:
             while not self.stopped and not self.mesh._closed.is_set():
                 subscriptions = []
                 pumps = []
+                failed = False
                 try:
                     session = (await self.mesh.reconnect(self.peer, endpoint=self.endpoint, timeout=10)
                         if reconnect else await self.mesh.connect(self.peer, endpoint=self.endpoint))
                     reconnect = True
+                    failures = 0
                     for topic in self.topics:
                         subscriptions.append(await session.subscribe(topic))
                     pumps = [asyncio.create_task(self._pump(sub)) for sub in subscriptions]
@@ -67,8 +71,10 @@ class MaintainedSession:
                     if exc.code not in ("UNAVAILABLE", "TIMEOUT"):
                         self.error = exc
                         break
+                    failed = True
                 except (OSError, TimeoutError):
                     self.ready.clear()
+                    failed = True
                 except Exception as exc:
                     self.error = exc
                     break
@@ -79,7 +85,10 @@ class MaintainedSession:
                     await asyncio.gather(*(subscription.close() for subscription in subscriptions),
                         return_exceptions=True)
                 if not self.stopped and not self.mesh._closed.is_set():
-                    await asyncio.sleep(.25)
+                    if failed:
+                        failures += 1
+                    base = min(10, .25 * 2 ** min(max(0, failures - 1), 6)) if failed else .25
+                    await asyncio.sleep(base * (.75 + secrets.randbelow(501) / 1000))
         except asyncio.CancelledError:
             pass
         finally:

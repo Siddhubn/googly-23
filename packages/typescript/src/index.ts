@@ -309,6 +309,7 @@ export class MessageSession {
 }
 export class MaintainedSession {
   private stopped=false;
+  private stopping=new AbortController();
   private ready=false;
   private failure?:Error;
   private waiters=new Set<{resolve:(session:MessageSession)=>void;reject:(error:Error)=>void}>();
@@ -331,24 +332,52 @@ export class MaintainedSession {
   }
   async close(){
     this.stopped=true;
+    this.stopping.abort();
     for(const waiter of this.waiters)waiter.reject(new MeshError("UNAVAILABLE"));
     this.waiters.clear();
     await this.mesh.currentSession(this.peer)?.close();
     await this.task;
+  }
+  private attempt(reconnect:boolean):Promise<MessageSession|undefined>{
+    const pending=reconnect?this.mesh.reconnect(this.peer,this.endpoint,10000):
+      this.mesh.connect(this.peer,this.endpoint);
+    return new Promise((resolve,reject)=>{
+      const onStop=()=>{void pending.then(session=>session.close(),()=>{});resolve(undefined);};
+      if(this.stopping.signal.aborted){onStop();return;}
+      this.stopping.signal.addEventListener("abort",onStop,{once:true});
+      void pending.then(session=>{
+        this.stopping.signal.removeEventListener("abort",onStop);resolve(session);
+      },error=>{
+        this.stopping.signal.removeEventListener("abort",onStop);reject(error);
+      });
+    });
+  }
+  private pause(ms:number):Promise<void>{
+    return new Promise(resolve=>{
+      if(this.stopping.signal.aborted){resolve();return;}
+      const onStop=()=>{clearTimeout(timer);resolve();};
+      const timer=setTimeout(()=>{
+        this.stopping.signal.removeEventListener("abort",onStop);resolve();
+      },ms);
+      this.stopping.signal.addEventListener("abort",onStop,{once:true});
+    });
   }
   private async pump(subscription:SessionEventSubscription){
     for await(const event of subscription){await this.onEvent?.(event);}
   }
   private async run(){
     let reconnect=false;
+    let failures=0;
     try{
       while(!this.stopped&&!this.mesh.isClosed()){
         const subscriptions:SessionEventSubscription[]=[];
+        let failed=false;
         try{
-          const session=reconnect?await this.mesh.reconnect(this.peer,this.endpoint,10000):
-            await this.mesh.connect(this.peer,this.endpoint);
+          const session=await this.attempt(reconnect);
+          if(!session)break;
           reconnect=true;
-          if(this.stopped)break;
+          failures=0;
+          if(this.stopped){await session.close();break;}
           for(const topic of this.topics)subscriptions.push(await session.subscribe(topic));
           for(const sub of subscriptions)void this.pump(sub).catch(error=>{
             this.failure=error;this.stopped=true;session.abort();
@@ -364,10 +393,15 @@ export class MaintainedSession {
           if(!["UNAVAILABLE","TIMEOUT","ECONNREFUSED","ECONNRESET","ETIMEDOUT","EHOSTUNREACH","ENETUNREACH"].includes(code??"")){
             this.failure=error as Error;break;
           }
+          failed=true;
         }finally{
           await Promise.all(subscriptions.map(sub=>sub.close().catch(()=>{})));
         }
-        if(!this.stopped&&!this.mesh.isClosed())await new Promise(resolve=>setTimeout(resolve,250));
+        if(!this.stopped&&!this.mesh.isClosed()){
+          if(failed)failures++;
+          const base=failed?Math.min(10000,250*2**Math.min(Math.max(0,failures-1),6)):250;
+          await this.pause(base*(.75+randomInt(501)/1000));
+        }
       }
     }finally{
       this.stopped=true;

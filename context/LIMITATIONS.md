@@ -179,8 +179,9 @@ The new opt-in maintenance handle reconnects and resubscribes exact topics
 after a connection loss. It does not retain events during an outage or
 replay an in-flight operation. Callback errors stop maintenance. A handle
 owns one peer session; applications that also call explicit `disconnect` or
-`reconnect` on that peer should close the handle first. Long outages can
-trigger repeated bounded reconnect cycles, and Node's current connection
-setup cannot be interrupted immediately while a handle is closing. The
-cross-language restart test ran on loopback only. Physical LAN interruptions,
+`reconnect` on that peer should close the handle first. Long outages trigger
+repeated bounded reconnect cycles with exponential jitter. Node handle close
+now returns promptly during connection setup and closes a late successful
+session; its underlying connection attempt can still run until its existing
+deadline. The cross-language restart test ran on loopback only. Physical LAN interruptions,
 interface changes and other OS event-loop behavior remain unvalidated.

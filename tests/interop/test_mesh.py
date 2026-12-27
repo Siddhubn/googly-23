@@ -91,6 +91,7 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                     if not handle.ready.is_set(): break
                     await asyncio.sleep(.05)
                 self.assertFalse(handle.ready.is_set())
+                await asyncio.sleep(1.5)
                 node_peer=await Node().start(node_path,port=port)
                 await handle.wait_ready(10)
                 self.assertTrue((await node_peer.cmd(op="publish",topic="orders.created",value={"n":2}))[python_peer.id]["success"])
@@ -126,7 +127,7 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                     await asyncio.sleep(.05)
                 self.assertEqual(received[0]["data"],{"n":1})
                 await python_peer.close()
-                await asyncio.sleep(.2)
+                await asyncio.sleep(1.5)
                 python_peer=await Mesh(python_path,port=port).start()
                 self.assertTrue(await node_peer.cmd(op="maintainReady",peer=python_peer.id,timeoutMs=10000))
                 self.assertTrue((await python_peer.publish("orders.created",{"n":2}))[node_peer.id]["success"])
@@ -142,6 +143,35 @@ class Interop(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(await node_peer.cmd(op="maintainClose",peer=python_peer.id))
             finally:
                 await asyncio.gather(python_peer.close(),node_peer.close())
+
+    async def test_maintained_session_close_during_outage_both_sdks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            python_client=await Mesh(Path(tmp)/"python-client").start()
+            node_peer=await Node().start(Path(tmp)/"node-peer")
+            try:
+                invite=node_peer.info["invite"]
+                python_client.pair(invite,verified_fingerprint=invite["cert_sha256"])
+                port=node_peer.port
+                await node_peer.close()
+                handle=python_client.maintain(node_peer.id,endpoint=("127.0.0.1",port))
+                await asyncio.sleep(.2)
+                await asyncio.wait_for(handle.close(),1)
+                self.assertFalse(python_client.maintained)
+            finally:
+                await python_client.close()
+
+            python_peer=await Mesh(Path(tmp)/"python-peer").start()
+            node_client=await Node().start(Path(tmp)/"node-client")
+            try:
+                await node_client.cmd(op="pair",invite=python_peer.export_invitation(),grants=[])
+                port=python_peer.port
+                await python_peer.close()
+                self.assertTrue(await node_client.cmd(op="maintain",peer=python_peer.id,
+                    endpoint={"host":"127.0.0.1","port":port},topics=[]))
+                await asyncio.sleep(.2)
+                self.assertTrue(await asyncio.wait_for(node_client.cmd(op="maintainClose",peer=python_peer.id),1))
+            finally:
+                await node_client.close()
 
     async def test_python_listener_caps_stalled_tls_handshakes(self):
         with tempfile.TemporaryDirectory() as tmp:

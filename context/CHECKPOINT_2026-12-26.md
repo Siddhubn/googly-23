@@ -90,3 +90,18 @@ environment skips. Local release artifacts built and passed checksums; see
 [maintenance evidence](VERIFICATION_MAINTAINED_SESSIONS_2026-12-27.md).
 This does not validate physical two-device LAN or macOS/Windows/ARM64, and
 does not close the remaining PRD/acceptance gates.
+
+## 2026-12-28 maintenance outage follow-up
+
+Branch `hardening/maintained-outage-cancellation` adds prompt handle stop
+during an unreachable peer connection and capped exponential retry jitter
+in both SDKs. Focused cross-language tests closed both handles in under one
+second during outage, then validated recovery and event resubscription after
+1.5-second peer interruptions. See
+[outage evidence](VERIFICATION_MAINTENANCE_OUTAGE_2026-12-28.md).
+The full local gate passed Node 22/22 and Python 57 tests with two
+environment skips. Local wheel, sdist and npm tarball builds, checksums
+and offline installation smoke checks passed. The public prereleases were
+not updated.
+Physical two-device and macOS/Windows/ARM64 validation remain unavailable
+on this host. Preserve the user-owned `docs/.Rhistory`.
