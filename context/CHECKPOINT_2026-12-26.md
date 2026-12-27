@@ -41,14 +41,14 @@ test passed both directions. See [reconnect evidence](VERIFICATION_BOUNDED_RECON
 
 ## Current main at this checkpoint
 
-`main` reached merge commit `b54b7aa` through PR #46. The latest source
-gate passed Node 22/22 and Python 54 tests with two environment skips. Fresh
+`main` reached merge commit `306b1a6` through PR #48. The latest source
+gate passed Node 22/22 and Python 56 tests with two environment skips. Fresh
 wheel and sdist installs and a local npm tarball install with a prepopulated
 dependency tree passed import checks. The only working-tree item
 left outside Git is the user-owned `docs/.Rhistory`.
 
 The project is not PRD complete. The highest-priority open core gates are
-background session reconnect and resubscription, file race and cross-platform validation, independent security
+maintained-session cancellation and long-outage behavior, file race and cross-platform validation, independent security
 and performance evidence, and release readiness. Optional modules still
 need the policy and recovery work listed in `STATUS.md` and `LIMITATIONS.md`.
 Two-device physical LAN and macOS/Windows/ARM64 execution cannot be claimed
@@ -81,7 +81,7 @@ current-source artifacts under the existing public prerelease versions.
 
 ## 2026-12-27 maintained-session slice
 
-Branch `feature/maintained-sessions` adds opt-in background reconnect and
+PR #48 adds opt-in background reconnect and
 exact-topic resubscription to both SDKs. Cross-language peer restart tests
 passed in both directions, including event delivery before and after each
 restart, revocation shutdown, and failure without replay of an in-flight
