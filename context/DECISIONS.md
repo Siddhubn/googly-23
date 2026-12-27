@@ -439,3 +439,17 @@ full and is cleared on listener shutdown. This complements the global
 eight-pending-handshake cap. Multiple devices behind one NAT share a budget;
 source rotation can avoid a bucket but cannot bypass the global cap. These
 limits are not a firewall or network-wide denial-of-service guarantee.
+
+## ADR-047: Opt-in maintained sessions resubscribe without replay
+
+A caller may opt into background maintenance for one trusted peer and an
+explicit list of exact topics. The supervisor connects or reconnects through
+the existing mutual TLS and HELLO path, then subscribes each topic again
+before reporting readiness. A single callback receives events from each
+new subscription. Pending RPC, message and stream operations on the old
+session fail with UNAVAILABLE and are never replayed. Event delivery remains
+best effort with no retention across the outage. Authorization failures stop
+the supervisor; temporary transport failures retry through the bounded
+explicit reconnect routine. Closing the handle stops attempts and closes its
+session. Existing one-shot subscriptions and explicit reconnect semantics
+remain available. This introduces no new wire frame.

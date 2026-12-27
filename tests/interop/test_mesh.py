@@ -63,6 +63,86 @@ class Wire(unittest.TestCase):
                         decode(raw)
 
 class Interop(unittest.IsolatedAsyncioTestCase):
+    async def test_python_maintained_session_resubscribes_after_node_restart(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            python_peer=await Mesh(Path(tmp)/"python").start()
+            node_path=Path(tmp)/"node"
+            node_peer=await Node().start(node_path)
+            handle=None
+            events=asyncio.Queue()
+            try:
+                grants=["event.subscribe:orders.created","event.receive:orders.created","rpc.invoke:test.slow"]
+                invitation=node_peer.info["invite"]
+                python_peer.pair(invitation,verified_fingerprint=invitation["cert_sha256"],grants=grants)
+                await node_peer.cmd(op="pair",invite=python_peer.export_invitation(),grants=grants)
+                port=node_peer.port
+                handle=python_peer.maintain(node_peer.id,topics=["orders.created"],
+                    on_event=events.put_nowait,endpoint=("127.0.0.1",port))
+                await handle.wait_ready()
+                self.assertTrue((await node_peer.cmd(op="publish",topic="orders.created",value={"n":1}))[python_peer.id]["success"])
+                self.assertEqual((await asyncio.wait_for(events.get(),3))["data"],{"n":1})
+                in_flight=asyncio.create_task(python_peer.sessions[node_peer.id].invoke("test.slow",{"hold":True},timeout=5))
+                await asyncio.sleep(.05)
+                await node_peer.close()
+                with self.assertRaises(MeshError) as lost:
+                    await in_flight
+                self.assertEqual(lost.exception.code,"UNAVAILABLE")
+                for _ in range(40):
+                    if not handle.ready.is_set(): break
+                    await asyncio.sleep(.05)
+                self.assertFalse(handle.ready.is_set())
+                node_peer=await Node().start(node_path,port=port)
+                await handle.wait_ready(10)
+                self.assertTrue((await node_peer.cmd(op="publish",topic="orders.created",value={"n":2}))[python_peer.id]["success"])
+                self.assertEqual((await asyncio.wait_for(events.get(),3))["data"],{"n":2})
+                await python_peer.revoke(node_peer.id)
+                for _ in range(40):
+                    if handle.stopped: break
+                    await asyncio.sleep(.05)
+                self.assertTrue(handle.stopped)
+            finally:
+                if handle: await handle.close()
+                await asyncio.gather(python_peer.close(),node_peer.close())
+
+    async def test_node_maintained_session_resubscribes_after_python_restart(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            python_path=Path(tmp)/"python"
+            python_peer=await Mesh(python_path).start()
+            node_peer=await Node().start(Path(tmp)/"node")
+            try:
+                grants=["event.subscribe:orders.created","event.receive:orders.created"]
+                invitation=node_peer.info["invite"]
+                python_peer.pair(invitation,verified_fingerprint=invitation["cert_sha256"],grants=grants)
+                await node_peer.cmd(op="pair",invite=python_peer.export_invitation(),grants=grants)
+                port=python_peer.port
+                endpoint={"host":"127.0.0.1","port":port}
+                self.assertTrue(await node_peer.cmd(op="maintain",peer=python_peer.id,
+                    topics=["orders.created"],endpoint=endpoint))
+                self.assertTrue(await node_peer.cmd(op="maintainReady",peer=python_peer.id))
+                self.assertTrue((await python_peer.publish("orders.created",{"n":1}))[node_peer.id]["success"])
+                for _ in range(30):
+                    received=await node_peer.cmd(op="maintainedEvents")
+                    if received: break
+                    await asyncio.sleep(.05)
+                self.assertEqual(received[0]["data"],{"n":1})
+                await python_peer.close()
+                await asyncio.sleep(.2)
+                python_peer=await Mesh(python_path,port=port).start()
+                self.assertTrue(await node_peer.cmd(op="maintainReady",peer=python_peer.id,timeoutMs=10000))
+                self.assertTrue((await python_peer.publish("orders.created",{"n":2}))[node_peer.id]["success"])
+                for _ in range(30):
+                    received=await node_peer.cmd(op="maintainedEvents")
+                    if received: break
+                    await asyncio.sleep(.05)
+                self.assertEqual(received[0]["data"],{"n":2})
+                self.assertTrue(await node_peer.cmd(op="revoke",peer=python_peer.id))
+                await asyncio.sleep(.3)
+                denied=await node_peer.cmd(op="maintainReady",peer=python_peer.id,timeoutMs=1000)
+                self.assertEqual(denied["error"],"UNAUTHENTICATED")
+                self.assertTrue(await node_peer.cmd(op="maintainClose",peer=python_peer.id))
+            finally:
+                await asyncio.gather(python_peer.close(),node_peer.close())
+
     async def test_python_listener_caps_stalled_tls_handshakes(self):
         with tempfile.TemporaryDirectory() as tmp:
             server=await Mesh(Path(tmp)/"server").start()

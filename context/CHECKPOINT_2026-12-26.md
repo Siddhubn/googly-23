@@ -78,3 +78,15 @@ environment skips. See
 Background reconnect/resubscription and physical two-device or alternate-OS
 validation remain open. Preserve `docs/.Rhistory`; do not publish the
 current-source artifacts under the existing public prerelease versions.
+
+## 2026-12-27 maintained-session slice
+
+Branch `feature/maintained-sessions` adds opt-in background reconnect and
+exact-topic resubscription to both SDKs. Cross-language peer restart tests
+passed in both directions, including event delivery before and after each
+restart, revocation shutdown, and failure without replay of an in-flight
+RPC. The local gate passed Node 22/22 and Python 56 tests with two
+environment skips. Local release artifacts built and passed checksums; see
+[maintenance evidence](VERIFICATION_MAINTAINED_SESSIONS_2026-12-27.md).
+This does not validate physical two-device LAN or macOS/Windows/ARM64, and
+does not close the remaining PRD/acceptance gates.

@@ -155,6 +155,8 @@ export class SessionEventSubscription implements AsyncIterableIterator<{peer:str
   async return(){await this.close();return {done:true,value:undefined} as IteratorResult<{peer:string;topic:string;event_id:string;data:Json}>;}
 }
 export class MessageSession {
+  private closedResolve!:()=>void;
+  readonly whenClosed=new Promise<void>(resolve=>{this.closedResolve=resolve;});
   private tail:Promise<void>=Promise.resolve();
   private pending=new Map<string,{resolve:(reply:Frame)=>void;reject:(error:Error)=>void}>();
   private streams=new Map<string,SessionRpcStream>();
@@ -284,6 +286,7 @@ export class MessageSession {
   abort(){
     if(this.closed)return;
     this.closed=true;clearInterval(this.heartbeat);
+    this.closedResolve();
     this.mesh.forgetSession(this.peer,this);
     for(const pending of this.pending.values())pending.reject(new MeshError("UNAVAILABLE"));
     this.pending.clear();
@@ -302,6 +305,77 @@ export class MessageSession {
         new Promise<never>((_resolve,reject)=>{timer=setTimeout(()=>reject(Error("timeout")),2000);})
       ]);} finally {if(timer)clearTimeout(timer);}
     } catch {} finally {this.abort();}
+  }
+}
+export class MaintainedSession {
+  private stopped=false;
+  private ready=false;
+  private failure?:Error;
+  private waiters=new Set<{resolve:(session:MessageSession)=>void;reject:(error:Error)=>void}>();
+  private task:Promise<void>;
+  constructor(private mesh:Mesh,private peer:string,private topics:string[],
+    private onEvent:((event:{peer:string;topic:string;event_id:string;data:Json})=>void|Promise<void>)|undefined,
+    private endpoint?:{host:string;port:number}){
+    this.task=this.run();
+  }
+  waitReady(timeoutMs=10000):Promise<MessageSession>{
+    const session=this.mesh.currentSession(this.peer);
+    if(this.ready&&session)return Promise.resolve(session);
+    if(this.stopped)return Promise.reject(this.failure??new MeshError("UNAVAILABLE"));
+    return new Promise((resolve,reject)=>{
+      const waiter={resolve:(session:MessageSession)=>{clearTimeout(timer);this.waiters.delete(waiter);resolve(session);},
+        reject:(error:Error)=>{clearTimeout(timer);this.waiters.delete(waiter);reject(error);}};
+      const timer=setTimeout(()=>waiter.reject(new MeshError("TIMEOUT")),timeoutMs);
+      this.waiters.add(waiter);
+    });
+  }
+  async close(){
+    this.stopped=true;
+    for(const waiter of this.waiters)waiter.reject(new MeshError("UNAVAILABLE"));
+    this.waiters.clear();
+    await this.mesh.currentSession(this.peer)?.close();
+    await this.task;
+  }
+  private async pump(subscription:SessionEventSubscription){
+    for await(const event of subscription){await this.onEvent?.(event);}
+  }
+  private async run(){
+    let reconnect=false;
+    try{
+      while(!this.stopped&&!this.mesh.isClosed()){
+        const subscriptions:SessionEventSubscription[]=[];
+        try{
+          const session=reconnect?await this.mesh.reconnect(this.peer,this.endpoint,10000):
+            await this.mesh.connect(this.peer,this.endpoint);
+          reconnect=true;
+          if(this.stopped)break;
+          for(const topic of this.topics)subscriptions.push(await session.subscribe(topic));
+          for(const sub of subscriptions)void this.pump(sub).catch(error=>{
+            this.failure=error;this.stopped=true;session.abort();
+          });
+          this.ready=true;
+          for(const waiter of this.waiters)waiter.resolve(session);
+          this.waiters.clear();
+          await session.whenClosed;
+          this.ready=false;
+        }catch(error){
+          this.ready=false;
+          const code=(error as MeshError)?.code;
+          if(!["UNAVAILABLE","TIMEOUT","ECONNREFUSED","ECONNRESET","ETIMEDOUT","EHOSTUNREACH","ENETUNREACH"].includes(code??"")){
+            this.failure=error as Error;break;
+          }
+        }finally{
+          await Promise.all(subscriptions.map(sub=>sub.close().catch(()=>{})));
+        }
+        if(!this.stopped&&!this.mesh.isClosed())await new Promise(resolve=>setTimeout(resolve,250));
+      }
+    }finally{
+      this.stopped=true;
+      if(this.failure)await this.mesh.currentSession(this.peer)?.close();
+      for(const waiter of this.waiters)waiter.reject(this.failure??new MeshError("UNAVAILABLE"));
+      this.waiters.clear();
+      this.mesh.forgetMaintenance(this.peer,this);
+    }
   }
 }
 export class SessionRpcStream implements AsyncIterableIterator<Json> {
@@ -445,6 +519,7 @@ export class Mesh {
   private capabilityMap=new Map<string,Capability>();
   private subscriptions=new Map<string,Map<tls.TLSSocket,string>>();
   private sessions=new Map<string,MessageSession>();
+  private maintained=new Map<string,MaintainedSession>();
   private connecting=new Map<string,Promise<MessageSession>>();
   private inboundSessions=new Map<string,tls.TLSSocket>();
   private fileInboxes=new Map<string,{root:string;accept:(peer:string,manifest:FileManifest)=>boolean|Promise<boolean>}>();
@@ -536,6 +611,7 @@ export class Mesh {
   }
   async close(){
     this.closed=true;
+    await Promise.all([...this.maintained.values()].map(handle=>handle.close()));
     this.sourceLimiter.clear();
     for(const entry of this.pendingHandshakes.values()){
       clearTimeout(entry.timer);
@@ -597,6 +673,19 @@ export class Mesh {
       ()=>{if(this.connecting.get(peer)===created)this.connecting.delete(peer);});
     return created;
   }
+  maintain(peer:string,options:{topics?:string[];onEvent?:(event:{peer:string;topic:string;event_id:string;data:Json})=>void|Promise<void>;endpoint?:{host:string;port:number}}={}):MaintainedSession{
+    if(this.closed||!this.allowedPeer(peer))throw new MeshError("UNAUTHENTICATED");
+    if(this.maintained.has(peer))throw new MeshError("CONFLICT");
+    const topics=options.topics??[];
+    if(topics.length>32||new Set(topics).size!==topics.length||topics.some(topic=>typeof topic!=="string"||topic.length>128||!topicName.test(topic)||!this.allowed(peer,"event.receive:"+topic)))throw new MeshError("FORBIDDEN");
+    if(topics.length&&typeof options.onEvent!=="function")throw new MeshError("INVALID_ARGUMENT");
+    const handle=new MaintainedSession(this,peer,topics,options.onEvent,options.endpoint);
+    this.maintained.set(peer,handle);
+    return handle;
+  }
+  isClosed(){return this.closed;}
+  currentSession(peer:string){return this.sessions.get(peer);}
+  forgetMaintenance(peer:string,handle:MaintainedSession){if(this.maintained.get(peer)===handle)this.maintained.delete(peer);}
   async disconnect(peer:string){
     const pending=this.connecting.get(peer);
     if(pending){try{await pending;}catch{}}

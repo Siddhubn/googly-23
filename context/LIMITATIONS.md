@@ -172,3 +172,15 @@ before TLS. It uses the observed source IP, so clients behind the same NAT
 share a budget and rotating source addresses can evade one bucket; the
 global pending-handshake cap remains. Neither local limit nor same-host
 tests establishes physical LAN or alternate-OS behavior.
+
+## Maintained session recovery
+
+The new opt-in maintenance handle reconnects and resubscribes exact topics
+after a connection loss. It does not retain events during an outage or
+replay an in-flight operation. Callback errors stop maintenance. A handle
+owns one peer session; applications that also call explicit `disconnect` or
+`reconnect` on that peer should close the handle first. Long outages can
+trigger repeated bounded reconnect cycles, and Node's current connection
+setup cannot be interrupted immediately while a handle is closing. The
+cross-language restart test ran on loopback only. Physical LAN interruptions,
+interface changes and other OS event-loop behavior remain unvalidated.

@@ -183,6 +183,7 @@ class MessageSession:
         self.streams = {}
         self.subscriptions={}
         self.closed = False
+        self.closed_event = asyncio.Event()
         self.reader_task = asyncio.create_task(self._read_replies())
         self.heartbeat = asyncio.create_task(self._heartbeat())
 
@@ -308,6 +309,7 @@ class MessageSession:
         if self.closed:
             return
         self.closed = True
+        self.closed_event.set()
         if self.mesh.sessions.get(self.peer) is self:
             del self.mesh.sessions[self.peer]
         self.writer.close()
@@ -508,6 +510,7 @@ class Mesh:
         self.discovery = None
         self.subscriptions = {}
         self.sessions = {}
+        self.maintained = {}
         self.connecting = {}
         self.inbound_sessions = {}
         self.file_inboxes = {}
@@ -617,6 +620,7 @@ class Mesh:
         return self
     async def close(self):
         self._closed.set()
+        await asyncio.gather(*(handle.close() for handle in list(self.maintained.values())),return_exceptions=True)
         self.source_limiter.sources.clear()
         pending=list(self.connecting.values())
         for task in pending: task.cancel()
@@ -706,6 +710,21 @@ class Mesh:
                     del self.connecting[peer]
             pending.add_done_callback(forget)
         return await asyncio.shield(pending)
+    def maintain(self, peer, *, topics=(), on_event=None, endpoint=None):
+        """Keep a trusted session connected and resubscribe exact topics after loss."""
+        if self._closed.is_set() or peer not in self.identity.trust or self.identity.trust[peer]["blocked"]:
+            raise MeshError("UNAUTHENTICATED")
+        if peer in self.maintained:
+            raise MeshError("CONFLICT")
+        if len(topics)>32 or any(not isinstance(topic,str) or len(topic)>128 or not TOPIC.fullmatch(topic) or
+                not self._allowed(peer,"event.receive:"+topic) for topic in topics) or len(set(topics))!=len(topics):
+            raise MeshError("FORBIDDEN")
+        if topics and not callable(on_event):
+            raise MeshError("INVALID_ARGUMENT")
+        from .maintenance import MaintainedSession
+        handle=MaintainedSession(self,peer,topics,on_event,endpoint)
+        self.maintained[peer]=handle
+        return handle
     async def disconnect(self, peer):
         pending=self.connecting.get(peer)
         if pending:
