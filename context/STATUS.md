@@ -1,6 +1,6 @@
 # Persistent development status
 
-Updated 2026-12-27 UTC. Source includes persistent-session JSON RPC streaming, explicit task reconciliation and fenced retries, bounded explicit reconnect and dedicated file/session isolation. Python and Node development alphas are publicly distributed and predate current source.
+Updated 2026-12-28 UTC. Source includes persistent-session JSON RPC streaming, explicit task reconciliation and fenced retries, bounded explicit reconnect and dedicated file/session isolation. Python and Node development alphas are publicly distributed and predate current source.
 
 ## Current phase
 P0 foundation and P1 messaging slice in progress.
@@ -73,6 +73,9 @@ merged through [PR #3](https://github.com/Siddhubn/googly-23/pull/3) at
   directions, and an in-flight RPC failed without replay. See
   [maintenance evidence](VERIFICATION_MAINTAINED_SESSIONS_2026-12-27.md) and
   [usage](../docs/MAINTAINED_SESSIONS.md).
+  Maintenance retries now use bounded exponential jitter across longer
+  outages; stopping during a failed connection returns promptly in both
+  SDKs. See [outage evidence](VERIFICATION_MAINTENANCE_OUTAGE_2026-12-28.md).
 - MD-04 partial: exact-topic subscriptions and best-effort event delivery over
   mutual TLS in both SDKs. Four language pairings, denial and grant removal
   passed locally. Closing an idle subscription now sends UNSUBSCRIBE and waits
@@ -141,8 +144,8 @@ See [plain-language video evidence](VERIFICATION_PLAIN_LANGUAGE_VIDEO_2026-12-23
 
 ## Next actions
 1. Test DNS-SD on a physical private IPv4 LAN with two devices and across OS interfaces.
-2. Harden maintained-session cancellation, outage backoff and long-running
-   reconnect/resubscription lifecycle across physical LAN and platforms.
+2. Validate long-running reconnect/resubscription lifecycle on a physical
+   two-device LAN and alternate platforms.
 3. Complete remaining file race/platform validation and cross-language security tests.
 
 ## Public distribution
