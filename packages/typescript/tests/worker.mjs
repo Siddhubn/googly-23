@@ -55,6 +55,8 @@ agents.registerAgent({agent_id:'echo-agent',name:'Echo Agent',description:'Retur
 await mesh.start();
 const messages=mesh.messages();
 const subscriptions=new Map();
+const maintained=new Map();
+const maintainedEvents=[];
 const streams=new Map();
 const taskHandles=new Map();
 const fileHandles=new Map();
@@ -67,6 +69,10 @@ for await (const line of readline.createInterface({input:process.stdin})) {
     else if(c.op==='connectMany') {const all=await Promise.all(Array.from({length:8},()=>mesh.connect(c.peer,c.endpoint)));result=all.every(session=>session===all[0]);}
     else if(c.op==='disconnect') {await mesh.sessions.get(c.peer)?.close();result=true;}
     else if(c.op==='reconnect') {await mesh.reconnect(c.peer,c.endpoint,c.timeoutMs??10000);result=true;}
+    else if(c.op==='maintain') {maintained.set(c.peer,mesh.maintain(c.peer,{topics:c.topics,onEvent:event=>maintainedEvents.push(event),endpoint:c.endpoint}));result=true;}
+    else if(c.op==='maintainReady') {await maintained.get(c.peer).waitReady(c.timeoutMs??10000);result=true;}
+    else if(c.op==='maintainedEvents') result=maintainedEvents.splice(0);
+    else if(c.op==='maintainClose') {await maintained.get(c.peer).close();maintained.delete(c.peer);result=true;}
     else if(c.op==='ping') {await mesh.sessions.get(c.peer).ping();result=true;}
     else if(c.op==='sessionCount') result=mesh.inboundSessions.size;
     else if(c.op==='socketCount') result=mesh.sockets.size;

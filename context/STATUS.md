@@ -68,6 +68,11 @@ merged through [PR #3](https://github.com/Siddhubn/googly-23/pull/3) at
   Explicit reconnect now retries only connection setup, up to five attempts
   within the caller deadline. Real Python and Node peer restarts passed;
   see [bounded reconnect evidence](VERIFICATION_BOUNDED_RECONNECT_2026-12-26.md).
+  Opt-in maintained sessions now reconnect in the background and resubscribe
+  exact topics in both SDKs. Cross-language peer restarts passed in both
+  directions, and an in-flight RPC failed without replay. See
+  [maintenance evidence](VERIFICATION_MAINTAINED_SESSIONS_2026-12-27.md) and
+  [usage](../docs/MAINTAINED_SESSIONS.md).
 - MD-04 partial: exact-topic subscriptions and best-effort event delivery over
   mutual TLS in both SDKs. Four language pairings, denial and grant removal
   passed locally. Closing an idle subscription now sends UNSUBSCRIBE and waits
@@ -136,7 +141,8 @@ See [plain-language video evidence](VERIFICATION_PLAIN_LANGUAGE_VIDEO_2026-12-23
 
 ## Next actions
 1. Test DNS-SD on a physical private IPv4 LAN with two devices and across OS interfaces.
-2. Finish background reconnect and resubscription lifecycle.
+2. Harden maintained-session cancellation, outage backoff and long-running
+   reconnect/resubscription lifecycle across physical LAN and platforms.
 3. Complete remaining file race/platform validation and cross-language security tests.
 
 ## Public distribution
