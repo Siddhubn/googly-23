@@ -1,13 +1,50 @@
 """Adversarial local staging tests for receiver chunk storage."""
 import hashlib
+import os
 from pathlib import Path
 import tempfile
 import unittest
-from googly_23.file_transfer import _store_chunk
+from googly_23.file_transfer import _missing, _store_chunk
 from googly_23.mesh import MeshError
 
 
 class ChunkStorage(unittest.TestCase):
+    def test_resume_scan_pins_stage_and_rejects_unsafe_chunks(self):
+        data=b"verified chunk"
+        digest=hashlib.sha256(data).hexdigest()
+        manifest={"entries":[{"kind":"file","path":"x","size":len(data),
+            "sha256":digest,"chunks":[digest]}]}
+        with tempfile.TemporaryDirectory() as temporary:
+            root=Path(temporary)
+            stage=root/"stage"
+            stage.mkdir()
+            chunk=stage/"0-0"
+            chunk.write_bytes(data)
+            self.assertEqual(_missing(stage,manifest),[])
+            outside=root/"outside"
+            outside.write_bytes(data)
+            chunk.unlink()
+            chunk.symlink_to(outside)
+            self.assertEqual(_missing(stage,manifest),[{"path":"x","ranges":[[0,1]]}])
+            self.assertFalse(chunk.exists())
+            self.assertEqual(outside.read_bytes(),data)
+            chunk.write_bytes(data+b"extra")
+            self.assertEqual(_missing(stage,manifest),[{"path":"x","ranges":[[0,1]]}])
+            self.assertFalse(chunk.exists())
+            os.mkfifo(chunk)
+            self.assertEqual(_missing(stage,manifest),[{"path":"x","ranges":[[0,1]]}])
+            self.assertFalse(chunk.exists())
+            chunk.mkdir()
+            with self.assertRaises(MeshError) as directory:
+                _missing(stage,manifest)
+            self.assertEqual(directory.exception.code,"INTEGRITY_FAILED")
+            chunk.rmdir()
+            stage.rename(root/"old-stage")
+            stage.symlink_to(root/"old-stage",target_is_directory=True)
+            with self.assertRaises(MeshError) as swapped:
+                _missing(stage,manifest)
+            self.assertEqual(swapped.exception.code,"INTEGRITY_FAILED")
+
     def test_duplicate_symlink_and_stage_swap_are_rejected(self):
         data=b"verified chunk"
         digest=hashlib.sha256(data).hexdigest()
@@ -26,6 +63,12 @@ class ChunkStorage(unittest.TestCase):
             with self.assertRaises(MeshError) as symlink:
                 _store_chunk(stage,manifest,"x",0,data,digest)
             self.assertEqual(symlink.exception.code,"INTEGRITY_FAILED")
+            (stage/"0-0").unlink()
+            os.mkfifo(stage/"0-0")
+            with self.assertRaises(MeshError) as fifo:
+                _store_chunk(stage,manifest,"x",0,data,digest)
+            self.assertEqual(fifo.exception.code,"INTEGRITY_FAILED")
+            (stage/"0-0").unlink()
             stage.rename(root/"old-stage")
             stage.symlink_to(root/"old-stage",target_is_directory=True)
             with self.assertRaises(MeshError) as swapped:
