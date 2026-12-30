@@ -135,17 +135,35 @@ export async function storeChunk(stage:string,manifest:FileManifest,path:string,
   const entry=manifest.entries[entryIndex] as FileEntry;
   if(!Number.isSafeInteger(index)||index<0||index>=entry.chunks.length||data.length!==Math.min(CHUNK_SIZE,entry.size-index*CHUNK_SIZE)||
     digest!==entry.chunks[index]||hash(data)!==digest)throw new MeshError("INTEGRITY_FAILED");
-  const target=join(stage,`${entryIndex}-${index}`);
-  let file;
-  try {file=await open(target,constants.O_WRONLY|constants.O_CREAT|constants.O_EXCL|constants.O_NOFOLLOW,0o600);}
-  catch(error){
-    if((error as NodeJS.ErrnoException).code!=="EEXIST")throw error;
-    const info=await lstat(target);if(!info.isFile()||info.isSymbolicLink())throw new MeshError("INTEGRITY_FAILED");
-    const old=await readFile(target);if(hash(old)!==digest)throw new MeshError("INTEGRITY_FAILED");
-    return "duplicate" as const;
-  }
-  try {await file.writeFile(data);await file.sync();}finally{await file.close();}
-  return "accepted" as const;
+  let directory;
+  try {directory=await open(stage,constants.O_RDONLY|constants.O_DIRECTORY|constants.O_NOFOLLOW);}
+  catch {throw new MeshError("INTEGRITY_FAILED");}
+  try {
+    const target=join("/proc/self/fd",String(directory.fd),`${entryIndex}-${index}`);
+    let file;
+    try {file=await open(target,constants.O_WRONLY|constants.O_CREAT|constants.O_EXCL|constants.O_NOFOLLOW,0o600);}
+    catch(error){
+      if((error as NodeJS.ErrnoException).code!=="EEXIST")throw error;
+      let existing;
+      try {
+        existing=await open(target,constants.O_RDONLY|constants.O_NOFOLLOW);
+        const info=await existing.stat();
+        if(!info.isFile()||info.size!==data.length)throw new MeshError("INTEGRITY_FAILED");
+        const old=Buffer.alloc(data.length+1);
+        let length=0;
+        while(length<old.length){
+          const read=await existing.read(old,length,old.length-length,length);
+          if(!read.bytesRead)break;
+          length+=read.bytesRead;
+        }
+        if(length!==data.length||hash(old.subarray(0,length))!==digest)throw new MeshError("INTEGRITY_FAILED");
+      }catch{throw new MeshError("INTEGRITY_FAILED");}
+      finally{await existing?.close();}
+      return "duplicate" as const;
+    }
+    try {await file.writeFile(data);await file.sync();}finally{await file.close();}
+    return "accepted" as const;
+  }finally{await directory.close();}
 }
 
 export async function commit(root:string,stage:string,manifest:FileManifest,id:string){

@@ -1,6 +1,6 @@
 # Persistent development status
 
-Updated 2026-12-28 UTC. Source includes persistent-session JSON RPC streaming, explicit task reconciliation and fenced retries, bounded explicit reconnect and dedicated file/session isolation. Python and Node development alphas are publicly distributed and predate current source.
+Updated 2026-12-30 UTC. Source includes persistent-session JSON RPC streaming, explicit task reconciliation and fenced retries, bounded explicit reconnect and dedicated file/session isolation. Python and Node development alphas are publicly distributed and predate current source.
 
 ## Current phase
 P0 foundation and P1 messaging slice in progress.
@@ -47,6 +47,9 @@ merged through [PR #3](https://github.com/Siddhubn/googly-23/pull/3) at
   Dedicated mutual-TLS file transfer now has a cross-language test proving
   that pending file acceptance does not block session RPC, messages or PING.
   See [isolation evidence](VERIFICATION_FILE_SESSION_ISOLATION_2026-12-26.md).
+  Duplicate chunk reads now use no-follow handles anchored to the staging
+  directory in both SDKs; symlink and stage-swap denial tests pass. See
+  [storage evidence](VERIFICATION_FILE_STORAGE_2026-12-30.md).
   Platform validation remains pending.
 - 13 local source capabilities are exercised in matching Python and Node quickstarts. The numbered demos cover local identities/invitations/pairing/grants, mutual TLS, JSON/binary messaging and receipt, request/reply, authenticated capability listing, registered RPC, and local manifest hashing. This does not imply LAN testing or file transfer.
 - MD-03 partial: JSON/binary messages, ACK, bounded inbox, in-memory dedup,
