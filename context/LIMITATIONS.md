@@ -99,8 +99,10 @@ safety is unverified, so the Node receiver rejects file configuration there.
 Duplicate, resume-scan and final-assembly chunk reads are now no-follow, bounded and pinned to
 the staging directory handle in both SDKs, with symlink, FIFO, oversized-chunk
 and stage-swap denial tests. A deterministic post-scan symlink swap is rejected
-at commit. Output construction and directory publication still use
-path-based operations; atomic
+at commit. Temporary output tree construction now uses pinned no-follow
+directory handles, and a swapped output directory is rejected before
+publication. The final inode check and destination absence check are separate
+from rename; atomic
 no-overwrite behavior under a same-user collision is not proven.
 Disk-full, collision races, high concurrency and transfer throughput remain
 untested. Do not call this complete files:1 conformance yet.

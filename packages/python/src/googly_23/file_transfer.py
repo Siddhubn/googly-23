@@ -246,46 +246,77 @@ def _commit(root, stage, manifest, transfer_id):
         os.close(stage_fd)
 
 
-def _commit_from_stage(root, stage, stage_fd, manifest, transfer_id):
-    target=root/transfer_id
-    if target.exists() or target.is_symlink():
-        raise MeshError("CONFLICT")
-    output=stage/"output"
-    output.mkdir(mode=0o700,exist_ok=False)
+def _open_output_directory(output_fd, parts):
+    current=os.dup(output_fd)
     try:
-        for entry_index,entry in enumerate(manifest["entries"]):
-            path=output.joinpath(*entry["path"].split("/"))
-            if entry["kind"]=="dir":
-                path.mkdir(mode=0o700,parents=True,exist_ok=True)
-                continue
-            path.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
-            whole=hashlib.sha256()
-            fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|getattr(os,"O_NOFOLLOW",0),0o600)
-            with os.fdopen(fd,"wb") as stream:
-                for index in range(len(entry["chunks"])):
-                    expected=min(CHUNK_SIZE,entry["size"]-index*CHUNK_SIZE)
-                    try:
-                        chunk_fd=os.open(f"{entry_index}-{index}",os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=stage_fd)
-                        with os.fdopen(chunk_fd,"rb") as chunk:
-                            info=os.fstat(chunk.fileno())
-                            if not stat.S_ISREG(info.st_mode) or info.st_size!=expected:
-                                raise MeshError("INTEGRITY_FAILED")
-                            block=chunk.read(expected+1)
-                    except OSError as exc:
-                        raise MeshError("INTEGRITY_FAILED") from exc
-                    if len(block)!=expected or hashlib.sha256(block).hexdigest()!=entry["chunks"][index]:
-                        raise MeshError("INTEGRITY_FAILED")
-                    whole.update(block);stream.write(block)
-                stream.flush();os.fsync(stream.fileno())
-            if whole.hexdigest()!=entry["sha256"] or path.stat().st_size!=entry["size"]:
-                raise MeshError("INTEGRITY_FAILED")
-        os.rename(output,target)
-        directory_fd=os.open(root,os.O_RDONLY|getattr(os,"O_DIRECTORY",0))
-        try: os.fsync(directory_fd)
-        finally: os.close(directory_fd)
+        for part in parts:
+            try: os.mkdir(part,mode=0o700,dir_fd=current)
+            except FileExistsError: pass
+            next_fd=os.open(part,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=current)
+            os.close(current)
+            current=next_fd
+        return current
+    except OSError as exc:
+        os.close(current)
+        raise MeshError("INTEGRITY_FAILED") from exc
     except BaseException:
-        shutil.rmtree(output,ignore_errors=True)
+        os.close(current)
         raise
+
+
+def _commit_from_stage(root, stage, stage_fd, manifest, transfer_id):
+    try:
+        root_fd=os.open(root,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    except OSError as exc:
+        raise MeshError("INTEGRITY_FAILED") from exc
+    try:
+        try: os.stat(transfer_id,dir_fd=root_fd,follow_symlinks=False)
+        except FileNotFoundError: pass
+        else: raise MeshError("CONFLICT")
+        os.mkdir("output",mode=0o700,dir_fd=stage_fd)
+        output_fd=os.open("output",os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=stage_fd)
+        try:
+            try:
+                for entry_index,entry in enumerate(manifest["entries"]):
+                    parts=entry["path"].split("/")
+                    parent_fd=_open_output_directory(output_fd,parts if entry["kind"]=="dir" else parts[:-1])
+                    try:
+                        if entry["kind"]=="dir": continue
+                        whole=hashlib.sha256()
+                        fd=os.open(parts[-1],os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=parent_fd)
+                        with os.fdopen(fd,"wb") as stream:
+                            for index in range(len(entry["chunks"])):
+                                expected=min(CHUNK_SIZE,entry["size"]-index*CHUNK_SIZE)
+                                try:
+                                    chunk_fd=os.open(f"{entry_index}-{index}",os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=stage_fd)
+                                    with os.fdopen(chunk_fd,"rb") as chunk:
+                                        info=os.fstat(chunk.fileno())
+                                        if not stat.S_ISREG(info.st_mode) or info.st_size!=expected:
+                                            raise MeshError("INTEGRITY_FAILED")
+                                        block=chunk.read(expected+1)
+                                except OSError as exc:
+                                    raise MeshError("INTEGRITY_FAILED") from exc
+                                if len(block)!=expected or hashlib.sha256(block).hexdigest()!=entry["chunks"][index]:
+                                    raise MeshError("INTEGRITY_FAILED")
+                                whole.update(block);stream.write(block)
+                            stream.flush();os.fsync(stream.fileno())
+                            actual_size=os.fstat(stream.fileno()).st_size
+                        if whole.hexdigest()!=entry["sha256"] or actual_size!=entry["size"]:
+                            raise MeshError("INTEGRITY_FAILED")
+                    finally:
+                        os.close(parent_fd)
+                current=os.stat("output",dir_fd=stage_fd,follow_symlinks=False)
+                if not stat.S_ISDIR(current.st_mode) or (current.st_dev,current.st_ino)!=(os.fstat(output_fd).st_dev,os.fstat(output_fd).st_ino):
+                    raise MeshError("INTEGRITY_FAILED")
+                os.rename("output",transfer_id,src_dir_fd=stage_fd,dst_dir_fd=root_fd)
+                os.fsync(root_fd)
+            except BaseException:
+                shutil.rmtree(Path(f"/proc/self/fd/{stage_fd}/output"),ignore_errors=True)
+                raise
+        finally:
+            os.close(output_fd)
+    finally:
+        os.close(root_fd)
     shutil.rmtree(stage)
 
 

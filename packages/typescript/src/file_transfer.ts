@@ -198,52 +198,78 @@ export async function commit(root:string,stage:string,manifest:FileManifest,id:s
 }
 
 async function commitFromStage(root:string,stage:string,stageFd:number,manifest:FileManifest,id:string){
-  const target=join(root,id);
-  try {await lstat(target);throw new MeshError("CONFLICT");}
-  catch(error){if((error as NodeJS.ErrnoException).code!=="ENOENT")throw error;}
-  const output=join(stage,"output");
-  await mkdir(output,{mode:0o700});
+  let rootDirectory;
+  try{rootDirectory=await open(root,constants.O_RDONLY|constants.O_DIRECTORY|constants.O_NOFOLLOW);}
+  catch{throw new MeshError("INTEGRITY_FAILED");}
   try {
-    for(const [entryIndex,entry] of manifest.entries.entries()){
-      const path=join(output,...entry.path.split("/"));
-      if(entry.kind==="dir"){await mkdir(path,{recursive:true,mode:0o700});continue;}
-      await mkdir(resolve(path,".."),{recursive:true,mode:0o700});
-      const file=await open(path,constants.O_WRONLY|constants.O_CREAT|constants.O_EXCL|constants.O_NOFOLLOW,0o600);
-      const whole=createHash("sha256");let size=0;
-      try {for(const index of entry.chunks.keys()){
-        const expected=Math.min(CHUNK_SIZE,entry.size-index*CHUNK_SIZE);
-        const chunkPath=join("/proc/self/fd",String(stageFd),`${entryIndex}-${index}`);
-        let chunk;
-        try{chunk=await open(chunkPath,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);}
-        catch{throw new MeshError("INTEGRITY_FAILED");}
-        let block:Buffer;
-        try{
-          const info=await chunk.stat();
-          if(!info.isFile()||info.size!==expected)throw new MeshError("INTEGRITY_FAILED");
-          block=Buffer.alloc(expected+1);let length=0;
-          while(length<block.length){
-            const result=await chunk.read(block,length,block.length-length,null);
-            if(!result.bytesRead)break;
-            length+=result.bytesRead;
-          }
-          if(length!==expected||hash(block.subarray(0,length))!==entry.chunks[index])throw new MeshError("INTEGRITY_FAILED");
-        }catch{throw new MeshError("INTEGRITY_FAILED");
-        }finally{await chunk.close();}
-        whole.update(block.subarray(0,expected));size+=expected;
-        let written=0;
-        while(written<expected){
-          const result=await file.write(block,written,expected-written,null);
-          if(!result.bytesWritten)throw new MeshError("UNAVAILABLE");
-          written+=result.bytesWritten;
+    const target=join("/proc/self/fd",String(rootDirectory.fd),id);
+    try {await lstat(target);throw new MeshError("CONFLICT");}
+    catch(error){if((error as NodeJS.ErrnoException).code!=="ENOENT")throw error;}
+    const output=join("/proc/self/fd",String(stageFd),"output");
+    await mkdir(output,{mode:0o700});
+    const outputDirectory=await open(output,constants.O_RDONLY|constants.O_DIRECTORY|constants.O_NOFOLLOW);
+    try {
+      try {
+        for(const [entryIndex,entry] of manifest.entries.entries()){
+          const parts=entry.path.split("/");
+          const parent=await openOutputDirectory(outputDirectory.fd,entry.kind==="dir"?parts:parts.slice(0,-1));
+          try {
+            if(entry.kind==="dir")continue;
+            const path=join("/proc/self/fd",String(parent.fd),parts.at(-1)!);
+            const file=await open(path,constants.O_WRONLY|constants.O_CREAT|constants.O_EXCL|constants.O_NOFOLLOW,0o600);
+            const whole=createHash("sha256");let size=0;
+            try {for(const index of entry.chunks.keys()){
+              const expected=Math.min(CHUNK_SIZE,entry.size-index*CHUNK_SIZE);
+              const chunkPath=join("/proc/self/fd",String(stageFd),`${entryIndex}-${index}`);
+              let chunk;
+              try{chunk=await open(chunkPath,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);}
+              catch{throw new MeshError("INTEGRITY_FAILED");}
+              let block:Buffer;
+              try{
+                const info=await chunk.stat();
+                if(!info.isFile()||info.size!==expected)throw new MeshError("INTEGRITY_FAILED");
+                block=Buffer.alloc(expected+1);let length=0;
+                while(length<block.length){
+                  const result=await chunk.read(block,length,block.length-length,null);
+                  if(!result.bytesRead)break;
+                  length+=result.bytesRead;
+                }
+                if(length!==expected||hash(block.subarray(0,length))!==entry.chunks[index])throw new MeshError("INTEGRITY_FAILED");
+              }catch{throw new MeshError("INTEGRITY_FAILED");
+              }finally{await chunk.close();}
+              whole.update(block.subarray(0,expected));size+=expected;
+              let written=0;
+              while(written<expected){
+                const result=await file.write(block,written,expected-written,null);
+                if(!result.bytesWritten)throw new MeshError("UNAVAILABLE");
+                written+=result.bytesWritten;
+              }
+            }await file.sync();}finally{await file.close();}
+            if(size!==entry.size||whole.digest("hex")!==entry.sha256)throw new MeshError("INTEGRITY_FAILED");
+          }finally{await parent.close();}
         }
-      }await file.sync();}finally{await file.close();}
-      if(size!==entry.size||whole.digest("hex")!==entry.sha256)throw new MeshError("INTEGRITY_FAILED");
-    }
-    await rename(output,target);
-    const directory=await open(root,constants.O_RDONLY|constants.O_DIRECTORY);
-    try {await directory.sync();}finally{await directory.close();}
-  } catch(error){await rm(output,{recursive:true,force:true});throw error;}
+        const current=await lstat(output),opened=await outputDirectory.stat();
+        if(!current.isDirectory()||current.dev!==opened.dev||current.ino!==opened.ino)throw new MeshError("INTEGRITY_FAILED");
+        await rename(output,target);
+        await rootDirectory.sync();
+      }catch(error){await rm(output,{recursive:true,force:true});throw error;}
+    }finally{await outputDirectory.close();}
+  }finally{await rootDirectory.close();}
   await rm(stage,{recursive:true,force:true});
+}
+
+async function openOutputDirectory(outputFd:number,parts:string[]){
+  let current=await open(join("/proc/self/fd",String(outputFd)),constants.O_RDONLY|constants.O_DIRECTORY);
+  try{
+    for(const part of parts){
+      const path=join("/proc/self/fd",String(current.fd),part);
+      try{await mkdir(path,{mode:0o700});}
+      catch(error){if((error as NodeJS.ErrnoException).code!=="EEXIST")throw error;}
+      const next=await open(path,constants.O_RDONLY|constants.O_DIRECTORY|constants.O_NOFOLLOW);
+      await current.close();current=next;
+    }
+    return current;
+  }catch(error){await current.close();throw error instanceof MeshError?error:new MeshError("INTEGRITY_FAILED");}
 }
 
 export async function sourceChunk(root:string,path:string,index:number,size:number){
