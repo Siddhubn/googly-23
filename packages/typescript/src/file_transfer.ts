@@ -31,21 +31,43 @@ export async function configureInbox(name:string,root:string,cleanup=true){
 
 export async function missingChunks(stage:string,manifest:FileManifest):Promise<Missing[]>{
   const missing:Missing[]=[];
-  for(const [entryIndex,entry] of manifest.entries.entries()){
-    if(entry.kind!=="file")continue;
-    const ranges:[number,number][]=[];let start:number|undefined;
-    for(const [index,digest] of entry.chunks.entries()){
-      const path=join(stage,`${entryIndex}-${index}`);let good=false;
-      try {const info=await lstat(path);if(info.isFile()&&!info.isSymbolicLink()){
-        const data=await readFile(path);
-        good=data.length===Math.min(CHUNK_SIZE,entry.size-index*CHUNK_SIZE)&&hash(data)===digest;
-      }} catch(error){if((error as NodeJS.ErrnoException).code!=="ENOENT")throw error;}
-      if(!good){await rm(path,{force:true});if(start===undefined)start=index;}
-      else if(start!==undefined){ranges.push([start,index]);start=undefined;}
+  let directory;
+  try{directory=await open(stage,constants.O_RDONLY|constants.O_DIRECTORY|constants.O_NOFOLLOW);}
+  catch{throw new MeshError("INTEGRITY_FAILED");}
+  try{
+    for(const [entryIndex,entry] of manifest.entries.entries()){
+      if(entry.kind!=="file")continue;
+      const ranges:[number,number][]=[];let start:number|undefined;
+      for(const [index,digest] of entry.chunks.entries()){
+        const path=join("/proc/self/fd",String(directory.fd),`${entryIndex}-${index}`);
+        const expected=Math.min(CHUNK_SIZE,entry.size-index*CHUNK_SIZE);
+        let good=false;
+        try{
+          const file=await open(path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+          try{
+            const info=await file.stat();
+            if(info.isFile()&&info.size===expected){
+              const data=Buffer.alloc(expected+1);let length=0;
+              while(length<data.length){
+                const result=await file.read(data,length,data.length-length,null);
+                if(!result.bytesRead)break;
+                length+=result.bytesRead;
+              }
+              good=length===expected&&hash(data.subarray(0,length))===digest;
+            }
+          }finally{await file.close();}
+        }catch(error){
+          if(!["ENOENT","ELOOP","ENOTDIR"].includes((error as NodeJS.ErrnoException).code??""))throw new MeshError("INTEGRITY_FAILED");
+        }
+        if(!good){
+          try{await rm(path,{force:true});}catch{throw new MeshError("INTEGRITY_FAILED");}
+          if(start===undefined)start=index;
+        }else if(start!==undefined){ranges.push([start,index]);start=undefined;}
+      }
+      if(start!==undefined)ranges.push([start,entry.chunks.length]);
+      if(ranges.length)missing.push({path:entry.path,ranges});
     }
-    if(start!==undefined)ranges.push([start,entry.chunks.length]);
-    if(ranges.length)missing.push({path:entry.path,ranges});
-  }
+  }finally{await directory.close();}
   return missing;
 }
 
@@ -146,7 +168,7 @@ export async function storeChunk(stage:string,manifest:FileManifest,path:string,
       if((error as NodeJS.ErrnoException).code!=="EEXIST")throw error;
       let existing;
       try {
-        existing=await open(target,constants.O_RDONLY|constants.O_NOFOLLOW);
+        existing=await open(target,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
         const info=await existing.stat();
         if(!info.isFile()||info.size!==data.length)throw new MeshError("INTEGRITY_FAILED");
         const old=Buffer.alloc(data.length+1);

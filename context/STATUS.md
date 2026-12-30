@@ -50,6 +50,10 @@ merged through [PR #3](https://github.com/Siddhubn/googly-23/pull/3) at
   Duplicate chunk reads now use no-follow handles anchored to the staging
   directory in both SDKs; symlink and stage-swap denial tests pass. See
   [storage evidence](VERIFICATION_FILE_STORAGE_2026-12-30.md).
+  Resume scans now pin staging directories, bound chunk reads and reject
+  symlink, FIFO, oversized-chunk and stage-swap substitutions in both SDKs.
+  Duplicate reads also reject FIFOs without blocking. See
+  [scan evidence](VERIFICATION_FILE_SCAN_2026-12-30.md).
   Platform validation remains pending.
 - 13 local source capabilities are exercised in matching Python and Node quickstarts. The numbered demos cover local identities/invitations/pairing/grants, mutual TLS, JSON/binary messaging and receipt, request/reply, authenticated capability listing, registered RPC, and local manifest hashing. This does not imply LAN testing or file transfer.
 - MD-03 partial: JSON/binary messages, ACK, bounded inbox, in-memory dedup,

@@ -67,30 +67,42 @@ def configure_inbox(mesh, name, root, accept):
 
 def _missing(stage, manifest):
     missing=[]
-    for entry_index, entry in enumerate(manifest["entries"]):
-        if entry["kind"] != "file":
-            continue
-        start=None
-        ranges=[]
-        for index,digest in enumerate(entry["chunks"]):
-            path=stage/f"{entry_index}-{index}"
-            good=False
-            try:
-                if not path.is_symlink() and path.is_file():
-                    data=path.read_bytes()
-                    good=len(data)==min(CHUNK_SIZE,entry["size"]-index*CHUNK_SIZE) and hashlib.sha256(data).hexdigest()==digest
-            except OSError:
-                pass
-            if not good and path.exists():
-                path.unlink()
-            if not good and start is None:
-                start=index
-            if good and start is not None:
-                ranges.append([start,index]);start=None
-        if start is not None:
-            ranges.append([start,len(entry["chunks"])])
-        if ranges:
-            missing.append({"path":entry["path"],"ranges":ranges})
+    try:
+        stage_fd=os.open(stage,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    except OSError as exc:
+        raise MeshError("INTEGRITY_FAILED") from exc
+    try:
+        for entry_index, entry in enumerate(manifest["entries"]):
+            if entry["kind"] != "file":
+                continue
+            start=None
+            ranges=[]
+            for index,digest in enumerate(entry["chunks"]):
+                name=f"{entry_index}-{index}"
+                expected=min(CHUNK_SIZE,entry["size"]-index*CHUNK_SIZE)
+                good=False
+                try:
+                    fd=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=stage_fd)
+                    with os.fdopen(fd,"rb") as stream:
+                        info=os.fstat(stream.fileno())
+                        if stat.S_ISREG(info.st_mode) and info.st_size==expected:
+                            data=stream.read(expected+1)
+                            good=len(data)==expected and hashlib.sha256(data).hexdigest()==digest
+                except OSError:
+                    pass
+                if not good:
+                    try: os.unlink(name,dir_fd=stage_fd)
+                    except FileNotFoundError: pass
+                    except OSError as exc: raise MeshError("INTEGRITY_FAILED") from exc
+                    if start is None: start=index
+                elif start is not None:
+                    ranges.append([start,index]);start=None
+            if start is not None:
+                ranges.append([start,len(entry["chunks"])])
+            if ranges:
+                missing.append({"path":entry["path"],"ranges":ranges})
+    finally:
+        os.close(stage_fd)
     return missing
 
 
@@ -200,7 +212,7 @@ def _store_chunk(stage, manifest, path, index, data, digest):
             fd=os.open(name,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=stage_fd)
         except FileExistsError:
             try:
-                old_fd=os.open(name,os.O_RDONLY|os.O_NOFOLLOW,dir_fd=stage_fd)
+                old_fd=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=stage_fd)
                 with os.fdopen(old_fd,"rb") as stream:
                     if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
                         raise MeshError("INTEGRITY_FAILED")

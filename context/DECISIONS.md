@@ -477,3 +477,15 @@ check-then-reopen path in duplicate-chunk storage. Manifest scanning,
 multi-entry commit and atomic no-overwrite publication need their own
 directory-handle and collision-race work; this change does not claim full
 same-user filesystem race resistance or add a wire extension.
+
+## ADR-050: Pin and bound staged chunk reads during resume scanning
+
+On Linux, both receivers open the staging directory without following links,
+then open each chunk relative to that handle without following links. They
+check regular-file type and exact expected size, read no more than one expected
+chunk plus one byte, and unlink invalid entries through the pinned directory.
+Nonblocking opens reject FIFOs without waiting for a writer; duplicate chunk
+verification uses the same flag. A valid chunk still resumes without reupload.
+This is a local storage hardening change and does not alter `files:1`. Final
+commit still uses path-based reads and directory publication; atomic
+no-overwrite under concurrent same-user mutation remains open.
