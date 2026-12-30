@@ -16,7 +16,7 @@ Commands and results:
 
 - `PYTHONPATH=packages/python/src python3 -m unittest tests.interop.test_file_storage`: 3 passed.
 - `npm run build` and `node --test tests/file_storage.test.mjs`: passed.
-- `python3 scripts/test_all.py` with loopback-socket permission: 24 Node tests and 60 Python tests passed; two Python tests skipped (optional heartbeat and private interface without an assigned address).
+- `python3 scripts/test_all.py` with loopback-socket permission: 25 Node tests and 60 Python tests ran; two Python tests skipped (optional heartbeat and private interface without an assigned address).
 - `PYTHONPATH=/tmp/googly23-build-tooling python3 scripts/build_release.py`: repeated the full gate and built local wheel, sdist and npm tarball in `artifacts/release/0.1.0-alpha.2/`.
 - `sha256sum -c SHA256SUMS` in that artifact directory: all three passed.
 

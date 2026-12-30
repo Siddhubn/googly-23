@@ -500,3 +500,15 @@ verify its manifest digest before writing the output. The full-file digest
 remains a second check. This prevents a symlink or FIFO inserted after resume
 scanning from being consumed during commit. Output construction, inbox root
 pinning, and atomic no-overwrite directory publication remain separate work.
+
+## ADR-052: Construct file output through pinned directory handles
+
+On Linux, both receivers create the temporary output inside a pinned staging
+directory and descend into each manifest directory through no-follow handles.
+Files are created relative to those handles, with exclusive no-follow opens.
+Before publication, the output directory's inode is compared with the opened
+handle, and the source and destination paths for rename are anchored to open
+staging and inbox handles. A deterministic output-directory symlink swap is
+rejected without writing to the outside tree. Normal nested-directory commit
+tests pass. The inode comparison and destination absence check precede rename;
+they do not provide atomic no-overwrite against concurrent same-user mutation.

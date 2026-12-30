@@ -2,11 +2,75 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
-import {symlinkSync,unlinkSync} from 'node:fs';
+import {renameSync,symlinkSync,unlinkSync} from 'node:fs';
 import {mkdtemp,mkdir,writeFile,rm,symlink,rename,readFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {commit,missingChunks,storeChunk} from '../dist/file_transfer.js';
+
+test('commit rejects intermediate directory symlink',async()=>{
+  const root=await mkdtemp(join(tmpdir(),'googly23-parent-'));
+  const stage=join(root,'stage');
+  const data=Buffer.from('verified chunk');
+  const digest=createHash('sha256').update(data).digest('hex');
+  try{
+    await mkdir(stage);
+    await writeFile(join(stage,'1-0'),data);
+    const outside=join(root,'outside');
+    await mkdir(outside);
+    let passes=0;
+    const entries=[{kind:'dir',path:'sub'},
+      {kind:'file',path:'sub/x',size:data.length,sha256:digest,chunks:[digest]}];
+    const manifest={version:1,entries:{entries(){
+      passes++;
+      return (function*(){
+        yield [0,entries[0]];
+        if(passes===2){renameSync(join(stage,'output','sub'),join(stage,'displaced-sub'));symlinkSync(outside,join(stage,'output','sub'),'dir');}
+        yield [1,entries[1]];
+      })();
+    }}};
+    await assert.rejects(commit(root,stage,manifest,'transfer'),{code:'INTEGRITY_FAILED'});
+    await assert.rejects(readFile(join(outside,'x')),{code:'ENOENT'});
+  }finally{await rm(root,{recursive:true,force:true});}
+});
+
+test('commit builds nested directory',async()=>{
+  const root=await mkdtemp(join(tmpdir(),'googly23-nested-'));
+  const stage=join(root,'stage');
+  const data=Buffer.from('verified chunk');
+  const digest=createHash('sha256').update(data).digest('hex');
+  const manifest={version:1,entries:[{kind:'dir',path:'sub'},
+    {kind:'file',path:'sub/x',size:data.length,sha256:digest,chunks:[digest]}]};
+  try{
+    await mkdir(stage);
+    await writeFile(join(stage,'1-0'),data);
+    await commit(root,stage,manifest,'transfer');
+    assert.deepEqual(await readFile(join(root,'transfer','sub','x')),data);
+  }finally{await rm(root,{recursive:true,force:true});}
+});
+
+test('commit rejects output directory swap',async()=>{
+  const root=await mkdtemp(join(tmpdir(),'googly23-output-'));
+  const stage=join(root,'stage');
+  const data=Buffer.from('verified chunk');
+  const digest=createHash('sha256').update(data).digest('hex');
+  try{
+    await mkdir(stage);
+    await writeFile(join(stage,'0-0'),data);
+    const outside=join(root,'outside');
+    await mkdir(outside);
+    let reads=0;
+    const entry={kind:'file',path:'sub/x',size:data.length,sha256:digest,chunks:[digest]};
+    const manifest={version:1,get entries(){
+      reads++;
+      if(reads===2){renameSync(join(stage,'output'),join(stage,'displaced'));symlinkSync(outside,join(stage,'output'),'dir');}
+      return [entry];
+    }};
+    await assert.rejects(commit(root,stage,manifest,'transfer'),{code:'INTEGRITY_FAILED'});
+    await assert.rejects(readFile(join(outside,'sub','x')),{code:'ENOENT'});
+    await assert.rejects(readFile(join(root,'transfer','sub','x')),{code:'ENOENT'});
+  }finally{await rm(root,{recursive:true,force:true});}
+});
 
 test('commit rejects chunk swapped after resume scan',async()=>{
   const root=await mkdtemp(join(tmpdir(),'googly23-commit-'));
