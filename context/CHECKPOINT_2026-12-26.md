@@ -41,8 +41,8 @@ test passed both directions. See [reconnect evidence](VERIFICATION_BOUNDED_RECON
 
 ## Current main at this checkpoint
 
-`main` reached merge commit `67a0b62` through PR #50. The latest source
-gate passed Node 22/22 and Python 57 tests with two environment skips. Fresh
+`main` reached merge commit `a4c27f1` through PR #52. The latest source
+gate passed Node 23/23 and Python 58 tests with two environment skips. Fresh
 wheel and sdist installs and a local npm tarball install with a prepopulated
 dependency tree passed import checks. The only working-tree item
 left outside Git is the user-owned `docs/.Rhistory`.
@@ -108,7 +108,7 @@ on this host. Preserve the user-owned `docs/.Rhistory`.
 
 ## 2026-12-30 duplicate chunk storage slice
 
-Branch `hardening/duplicate-chunk-nofollow` pins duplicate chunk reads to
+PR #52 pins duplicate chunk reads to
 no-follow staging-directory and chunk handles in both SDKs. Local tests
 accept a valid duplicate and reject chunk symlink and stage-directory
 replacement attempts without reading an outside file. See
