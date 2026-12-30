@@ -190,6 +190,14 @@ export async function storeChunk(stage:string,manifest:FileManifest,path:string,
 
 export async function commit(root:string,stage:string,manifest:FileManifest,id:string){
   if((await missingChunks(stage,manifest)).length)throw new MeshError("CONFLICT");
+  let stageDirectory;
+  try{stageDirectory=await open(stage,constants.O_RDONLY|constants.O_DIRECTORY|constants.O_NOFOLLOW);}
+  catch{throw new MeshError("INTEGRITY_FAILED");}
+  try{await commitFromStage(root,stage,stageDirectory.fd,manifest,id);}
+  finally{await stageDirectory.close();}
+}
+
+async function commitFromStage(root:string,stage:string,stageFd:number,manifest:FileManifest,id:string){
   const target=join(root,id);
   try {await lstat(target);throw new MeshError("CONFLICT");}
   catch(error){if((error as NodeJS.ErrnoException).code!=="ENOENT")throw error;}
@@ -203,7 +211,31 @@ export async function commit(root:string,stage:string,manifest:FileManifest,id:s
       const file=await open(path,constants.O_WRONLY|constants.O_CREAT|constants.O_EXCL|constants.O_NOFOLLOW,0o600);
       const whole=createHash("sha256");let size=0;
       try {for(const index of entry.chunks.keys()){
-        const block=await readFile(join(stage,`${entryIndex}-${index}`));whole.update(block);size+=block.length;await file.write(block);
+        const expected=Math.min(CHUNK_SIZE,entry.size-index*CHUNK_SIZE);
+        const chunkPath=join("/proc/self/fd",String(stageFd),`${entryIndex}-${index}`);
+        let chunk;
+        try{chunk=await open(chunkPath,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);}
+        catch{throw new MeshError("INTEGRITY_FAILED");}
+        let block:Buffer;
+        try{
+          const info=await chunk.stat();
+          if(!info.isFile()||info.size!==expected)throw new MeshError("INTEGRITY_FAILED");
+          block=Buffer.alloc(expected+1);let length=0;
+          while(length<block.length){
+            const result=await chunk.read(block,length,block.length-length,null);
+            if(!result.bytesRead)break;
+            length+=result.bytesRead;
+          }
+          if(length!==expected||hash(block.subarray(0,length))!==entry.chunks[index])throw new MeshError("INTEGRITY_FAILED");
+        }catch{throw new MeshError("INTEGRITY_FAILED");
+        }finally{await chunk.close();}
+        whole.update(block.subarray(0,expected));size+=expected;
+        let written=0;
+        while(written<expected){
+          const result=await file.write(block,written,expected-written,null);
+          if(!result.bytesWritten)throw new MeshError("UNAVAILABLE");
+          written+=result.bytesWritten;
+        }
       }await file.sync();}finally{await file.close();}
       if(size!==entry.size||whole.digest("hex")!==entry.sha256)throw new MeshError("INTEGRITY_FAILED");
     }

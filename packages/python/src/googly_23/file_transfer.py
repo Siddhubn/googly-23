@@ -236,6 +236,17 @@ def _store_chunk(stage, manifest, path, index, data, digest):
 def _commit(root, stage, manifest, transfer_id):
     if _missing(stage,manifest):
         raise MeshError("CONFLICT")
+    try:
+        stage_fd=os.open(stage,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    except OSError as exc:
+        raise MeshError("INTEGRITY_FAILED") from exc
+    try:
+        _commit_from_stage(root,stage,stage_fd,manifest,transfer_id)
+    finally:
+        os.close(stage_fd)
+
+
+def _commit_from_stage(root, stage, stage_fd, manifest, transfer_id):
     target=root/transfer_id
     if target.exists() or target.is_symlink():
         raise MeshError("CONFLICT")
@@ -252,7 +263,18 @@ def _commit(root, stage, manifest, transfer_id):
             fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|getattr(os,"O_NOFOLLOW",0),0o600)
             with os.fdopen(fd,"wb") as stream:
                 for index in range(len(entry["chunks"])):
-                    block=(stage/f"{entry_index}-{index}").read_bytes()
+                    expected=min(CHUNK_SIZE,entry["size"]-index*CHUNK_SIZE)
+                    try:
+                        chunk_fd=os.open(f"{entry_index}-{index}",os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=stage_fd)
+                        with os.fdopen(chunk_fd,"rb") as chunk:
+                            info=os.fstat(chunk.fileno())
+                            if not stat.S_ISREG(info.st_mode) or info.st_size!=expected:
+                                raise MeshError("INTEGRITY_FAILED")
+                            block=chunk.read(expected+1)
+                    except OSError as exc:
+                        raise MeshError("INTEGRITY_FAILED") from exc
+                    if len(block)!=expected or hashlib.sha256(block).hexdigest()!=entry["chunks"][index]:
+                        raise MeshError("INTEGRITY_FAILED")
                     whole.update(block);stream.write(block)
                 stream.flush();os.fsync(stream.fileno())
             if whole.hexdigest()!=entry["sha256"] or path.stat().st_size!=entry["size"]:
