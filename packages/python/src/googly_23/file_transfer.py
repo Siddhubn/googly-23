@@ -190,20 +190,35 @@ def _store_chunk(stage, manifest, path, index, data, digest):
     entry=manifest["entries"][entry_index]
     if type(index) is not int or not 0 <= index < len(entry["chunks"]) or len(data)!=min(CHUNK_SIZE,entry["size"]-index*CHUNK_SIZE) or digest!=entry["chunks"][index] or hashlib.sha256(data).hexdigest()!=digest:
         raise MeshError("INTEGRITY_FAILED")
-    target=stage/f"{entry_index}-{index}"
+    name=f"{entry_index}-{index}"
     try:
-        fd=os.open(target,os.O_WRONLY|os.O_CREAT|os.O_EXCL|getattr(os,"O_NOFOLLOW",0),0o600)
-    except FileExistsError:
-        if target.is_symlink() or hashlib.sha256(target.read_bytes()).hexdigest()!=digest:
-            raise MeshError("INTEGRITY_FAILED")
-        return "duplicate"
+        stage_fd=os.open(stage,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    except OSError as exc:
+        raise MeshError("INTEGRITY_FAILED") from exc
     try:
-        with os.fdopen(fd,"wb") as stream:
-            stream.write(data);stream.flush();os.fsync(stream.fileno())
-    except BaseException:
-        target.unlink(missing_ok=True)
-        raise
-    return "accepted"
+        try:
+            fd=os.open(name,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=stage_fd)
+        except FileExistsError:
+            try:
+                old_fd=os.open(name,os.O_RDONLY|os.O_NOFOLLOW,dir_fd=stage_fd)
+                with os.fdopen(old_fd,"rb") as stream:
+                    if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                        raise MeshError("INTEGRITY_FAILED")
+                    old=stream.read(CHUNK_SIZE+1)
+                if len(old)!=len(data) or hashlib.sha256(old).hexdigest()!=digest:
+                    raise MeshError("INTEGRITY_FAILED")
+            except OSError as exc:
+                raise MeshError("INTEGRITY_FAILED") from exc
+            return "duplicate"
+        try:
+            with os.fdopen(fd,"wb") as stream:
+                stream.write(data);stream.flush();os.fsync(stream.fileno())
+        except BaseException:
+            os.unlink(name,dir_fd=stage_fd)
+            raise
+        return "accepted"
+    finally:
+        os.close(stage_fd)
 
 
 def _commit(root, stage, manifest, transfer_id):

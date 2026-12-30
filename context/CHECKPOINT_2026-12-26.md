@@ -105,3 +105,18 @@ and offline installation smoke checks passed. The public prereleases were
 not updated.
 Physical two-device and macOS/Windows/ARM64 validation remain unavailable
 on this host. Preserve the user-owned `docs/.Rhistory`.
+
+## 2026-12-30 duplicate chunk storage slice
+
+Branch `hardening/duplicate-chunk-nofollow` pins duplicate chunk reads to
+no-follow staging-directory and chunk handles in both SDKs. Local tests
+accept a valid duplicate and reject chunk symlink and stage-directory
+replacement attempts without reading an outside file. See
+[storage evidence](VERIFICATION_FILE_STORAGE_2026-12-30.md).
+The full local gate passed Node 23/23 and Python 58 tests, with two
+environment skips. Local wheel, sdist and npm tarball builds, checksums
+and offline installation smoke checks passed. The public prereleases were
+not updated. Manifest scanning and final directory publication retain
+path-based race exposure;
+do not mark MD-06 complete. Preserve `docs/.Rhistory` and do not publish
+current-source artifacts under existing prerelease versions.

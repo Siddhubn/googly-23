@@ -464,3 +464,16 @@ connection attempt retains its own deadline; any late successful session is
 closed without subscribing or replaying application operations. The delayed
 attempt is a documented residual resource cost. Closing an active handle
 closes its owned session. This changes local lifecycle only, not the wire.
+
+## ADR-049: Pin staged duplicate chunk reads to directory handles
+
+On Linux, a duplicate FILE_CHUNK is verified through a no-follow file
+descriptor opened relative to a no-follow staging-directory descriptor.
+Node uses the corresponding open directory handle through its Linux
+`/proc/self/fd` path and a bounded read. Both implementations reject a
+symlinked final chunk and a replaced symlink staging directory, while
+preserving identical verified duplicate handling. This closes the
+check-then-reopen path in duplicate-chunk storage. Manifest scanning,
+multi-entry commit and atomic no-overwrite publication need their own
+directory-handle and collision-race work; this change does not claim full
+same-user filesystem race resistance or add a wire extension.
