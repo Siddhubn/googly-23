@@ -2,10 +2,35 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
+import {symlinkSync,unlinkSync} from 'node:fs';
 import {mkdtemp,mkdir,writeFile,rm,symlink,rename,readFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {missingChunks,storeChunk} from '../dist/file_transfer.js';
+import {commit,missingChunks,storeChunk} from '../dist/file_transfer.js';
+
+test('commit rejects chunk swapped after resume scan',async()=>{
+  const root=await mkdtemp(join(tmpdir(),'googly23-commit-'));
+  const stage=join(root,'stage');
+  const data=Buffer.from('verified chunk');
+  const digest=createHash('sha256').update(data).digest('hex');
+  try{
+    await mkdir(stage);
+    const chunk=join(stage,'0-0');
+    await writeFile(chunk,data);
+    const outside=join(root,'outside');
+    await writeFile(outside,data);
+    let reads=0;
+    const entry={kind:'file',path:'x',size:data.length,sha256:digest,chunks:[digest]};
+    const manifest={version:1,get entries(){
+      reads++;
+      if(reads===2){unlinkSync(chunk);symlinkSync(outside,chunk);}
+      return [entry];
+    }};
+    await assert.rejects(commit(root,stage,manifest,'transfer'),{code:'INTEGRITY_FAILED'});
+    assert.deepEqual(await readFile(outside),data);
+    await assert.rejects(readFile(join(root,'transfer','x')),{code:'ENOENT'});
+  }finally{await rm(root,{recursive:true,force:true});}
+});
 
 test('resume scan pins stage and rejects unsafe chunks',async()=>{
   const root=await mkdtemp(join(tmpdir(),'googly23-scan-'));

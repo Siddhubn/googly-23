@@ -4,11 +4,42 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
-from googly_23.file_transfer import _missing, _store_chunk
+from googly_23.file_transfer import _commit, _missing, _store_chunk
 from googly_23.mesh import MeshError
 
 
 class ChunkStorage(unittest.TestCase):
+    def test_commit_rejects_chunk_swapped_after_resume_scan(self):
+        data=b"verified chunk"
+        digest=hashlib.sha256(data).hexdigest()
+        with tempfile.TemporaryDirectory() as temporary:
+            root=Path(temporary)
+            stage=root/"stage"
+            stage.mkdir()
+            chunk=stage/"0-0"
+            chunk.write_bytes(data)
+            outside=root/"outside"
+            outside.write_bytes(data)
+
+            class SwappingManifest(dict):
+                reads=0
+
+                def __getitem__(self, key):
+                    if key=="entries":
+                        self.reads+=1
+                        if self.reads==2:
+                            chunk.unlink()
+                            chunk.symlink_to(outside)
+                    return super().__getitem__(key)
+
+            manifest=SwappingManifest(entries=[{"kind":"file","path":"x",
+                "size":len(data),"sha256":digest,"chunks":[digest]}])
+            with self.assertRaises(MeshError) as swapped:
+                _commit(root,stage,manifest,"transfer")
+            self.assertEqual(swapped.exception.code,"INTEGRITY_FAILED")
+            self.assertEqual(outside.read_bytes(),data)
+            self.assertFalse((root/"transfer").exists())
+
     def test_resume_scan_pins_stage_and_rejects_unsafe_chunks(self):
         data=b"verified chunk"
         digest=hashlib.sha256(data).hexdigest()

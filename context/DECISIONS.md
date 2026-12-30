@@ -489,3 +489,14 @@ verification uses the same flag. A valid chunk still resumes without reupload.
 This is a local storage hardening change and does not alter `files:1`. Final
 commit still uses path-based reads and directory publication; atomic
 no-overwrite under concurrent same-user mutation remains open.
+
+## ADR-051: Revalidate chunks during final assembly
+
+The resume scan is a planning step, not authority to reuse a chunk later.
+During final commit, both Linux receivers reopen each chunk through a pinned
+staging-directory handle with no-follow and nonblocking flags, check regular
+type and exact size, read at most the expected length plus one byte, and
+verify its manifest digest before writing the output. The full-file digest
+remains a second check. This prevents a symlink or FIFO inserted after resume
+scanning from being consumed during commit. Output construction, inbox root
+pinning, and atomic no-overwrite directory publication remain separate work.
