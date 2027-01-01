@@ -7,6 +7,12 @@ statement and checkable acceptance condition. GitHub issues are the live
 tracker; this file preserves the reviewed source catalog and makes incomplete
 publication resumable without inventing new tickets.
 
+Published 2027-01-01 UTC: all 100 catalog rows are live in the
+[GitHub issue tracker](https://github.com/Siddhubn/googly-23/issues). A remote
+audit matched every catalog title, work statement, acceptance condition,
+category label and classification label. There are ten issues in each category.
+Issue numbers span #57–#157; #82 is the pull request that merged this catalog.
+
 | Category label | Requirement area | Catalog rows |
 |---|---|---:|
 | `area:identity` | MD-01 identity and trust | 10 |

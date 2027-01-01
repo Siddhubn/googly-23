@@ -1,6 +1,10 @@
 # Persistent development status
 
-Updated 2026-12-30 UTC. Source includes persistent-session JSON RPC streaming, explicit task reconciliation and fenced retries, bounded explicit reconnect and dedicated file/session isolation. Python and Node development alphas are publicly distributed and predate current source.
+Updated 2027-01-01 UTC. Source includes persistent-session JSON RPC streaming, explicit task reconciliation and fenced retries, bounded explicit reconnect and dedicated file/session isolation. Python and Node development alphas are publicly distributed and predate current source.
+
+On 2027-01-01, the [100-item issue catalog](ISSUE_BACKLOG_2026-12-31.md) was
+matched to 100 labeled GitHub issues across ten requirement areas. These are
+open work and validation gaps, not completed implementation claims.
 
 ## Current phase
 P0 foundation and P1 messaging slice in progress.
